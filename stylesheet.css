@@ -1,0 +1,187 @@
+/* Controller Ring OSK — GNOME Shell 51 HUD and panel indicator styles */
+
+.osk-joy-overlay {
+    background-color: rgba(18, 20, 26, 0.90);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 18px;
+    padding: 14px 18px 12px 18px;
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
+    color: #f1f5f9;
+    spacing: 10px;
+}
+
+.osk-joy-header {
+    spacing: 16px;
+    padding: 0 4px;
+    max-width: 600px;
+}
+
+.osk-joy-status {
+    font-size: 12px;
+    font-weight: 600;
+    color: rgba(226, 232, 240, 0.90);
+}
+
+.osk-joy-status-connected {
+    color: #86efac;
+}
+
+.osk-joy-status-disconnected {
+    color: rgba(203, 213, 225, 0.78);
+}
+
+.osk-joy-status-unavailable {
+    color: #fca5a5;
+}
+
+.osk-joy-preview {
+    font-size: 12px;
+    font-weight: 700;
+    color: #93c5fd;
+    background-color: rgba(59, 130, 246, 0.16);
+    border: 1px solid rgba(147, 197, 253, 0.35);
+    border-radius: 8px;
+    padding: 3px 10px;
+}
+
+.osk-joy-preview-flashing {
+    color: #bbf7d0;
+    background-color: rgba(34, 197, 94, 0.22);
+    border-color: rgba(134, 239, 172, 0.55);
+}
+
+.osk-joy-wheels {
+    spacing: 18px;
+}
+
+.osk-joy-wheel {
+    border-radius: 130px;
+}
+
+.osk-joy-controls {
+    spacing: 14px;
+    padding: 8px 12px;
+    background-color: rgba(12, 15, 22, 0.72);
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    border-radius: 12px;
+}
+
+.osk-joy-dpad {
+    spacing: 3px;
+}
+
+.osk-joy-dpad-row {
+    spacing: 3px;
+}
+
+.osk-joy-dpad-center {
+    width: 24px;
+    height: 20px;
+}
+
+.osk-joy-dpad-key {
+    min-width: 24px;
+    min-height: 20px;
+    padding: 2px 4px;
+    border-radius: 6px;
+    font-size: 11px;
+    font-weight: 700;
+    text-align: center;
+    color: rgba(203, 213, 225, 0.85);
+    background-color: rgba(38, 46, 63, 0.78);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.osk-joy-dpad-active {
+    color: #ffffff;
+    background-color: rgba(59, 130, 246, 0.45);
+    border-color: rgba(147, 197, 253, 0.95);
+}
+
+.osk-joy-modifiers {
+    spacing: 6px;
+}
+
+.osk-joy-mod-pill {
+    padding: 4px 8px;
+    border-radius: 8px;
+    font-size: 11px;
+    font-weight: 700;
+    color: rgba(203, 213, 225, 0.84);
+    background-color: rgba(38, 46, 63, 0.78);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.osk-joy-mod-active {
+    color: #ffffff;
+    background-color: rgba(59, 130, 246, 0.45);
+    border-color: rgba(147, 197, 253, 0.95);
+}
+
+.osk-joy-diamond {
+    spacing: 4px;
+}
+
+.osk-joy-diamond-row {
+    spacing: 6px;
+}
+
+.osk-joy-diamond-mid {
+    spacing: 8px;
+}
+
+.osk-joy-face-btn {
+    min-width: 68px;
+    spacing: 5px;
+    padding: 3px 8px;
+    border-radius: 8px;
+    background-color: rgba(38, 46, 63, 0.78);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.osk-joy-face-glyph {
+    font-size: 11px;
+    font-weight: 700;
+    color: rgba(148, 163, 184, 0.92);
+}
+
+.osk-joy-face-label {
+    font-size: 11px;
+    font-weight: 700;
+    color: #e2e8f0;
+}
+
+.osk-joy-face-active {
+    background-color: rgba(59, 130, 246, 0.45);
+    border-color: rgba(147, 197, 253, 0.95);
+}
+
+.osk-joy-face-active .osk-joy-face-glyph,
+.osk-joy-face-active .osk-joy-face-label {
+    color: #ffffff;
+}
+
+.osk-joy-face-hidden {
+    background-color: rgba(24, 29, 41, 0.42);
+    border-color: rgba(255, 255, 255, 0.06);
+}
+
+.osk-joy-face-hidden .osk-joy-face-glyph {
+    color: rgba(148, 163, 184, 0.35);
+}
+
+.osk-joy-hint {
+    font-size: 11px;
+    color: rgba(203, 213, 225, 0.72);
+    text-align: center;
+}
+
+.osk-joy-indicator-active,
+.osk-joy-indicator-active .system-status-icon {
+    color: #60a5fa;
+}
+
+.osk-joy-indicator-disconnected,
+.osk-joy-indicator-disconnected .system-status-icon {
+    opacity: 0.55;
+}

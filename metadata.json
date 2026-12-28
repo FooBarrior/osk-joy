@@ -1,0 +1,8 @@
+{
+  "uuid": "osk-joy@example.org",
+  "name": "Controller Ring OSK",
+  "description": "Two-wheel layered on-screen keyboard controlled with gamepads",
+  "version": 1,
+  "shell-version": ["51"],
+  "session-modes": ["user"]
+}
