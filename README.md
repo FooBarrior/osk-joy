@@ -8,6 +8,7 @@ Control your computer with a gamepad — all the way through.
 - **Nearly full keyboard coverage** — supports almost every key a normal keyboard has, including modifiers, punctuation, and navigation.
 - **Steam and games compatibility layer** — isolates input while Steam or games are running so typing stays clean.
 - **Configurable global controls** — customize gamepad actions to control your desktop even when the keyboard overlay is hidden.
+- **Pure GNOME Shell extension** — lightweight native GJS implementation with no external daemons or extra runtime dependencies.
 
 ## Architecture
 
