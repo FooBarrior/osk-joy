@@ -6,11 +6,24 @@ import Gtk from 'gi://Gtk';
 import { ExtensionPreferences } from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
 
 import {
+    CANONICAL_MODIFIERS,
     DEFAULT_GLOBAL_ACCELS,
     GLOBAL_CONFIGURABLE_BUTTONS,
     formatAcceleratorHuman,
+    getConfigurableButtonsForStyle,
     parseAccelerator,
 } from './src/core/accelerators.js';
+import {
+    BUTTON_STYLE_IDS,
+    formatButtonStyleChoiceLabel,
+    getGlobalKeysGroupDescriptions,
+    normalizeButtonStyle,
+} from './src/core/buttonStyles.js';
+import {
+    INPUT_DELIVERY_MODES,
+    INPUT_DELIVERY_MODE_META,
+    normalizeInputDeliveryMode,
+} from './src/core/compositionBuffer.js';
 
 const GLOBAL_KEYS_SWITCHES = [
     {
@@ -25,22 +38,24 @@ const GLOBAL_KEYS_SWITCHES = [
     },
 ];
 
-const CAPTURE_MODIFIER_MASK =
-    Gdk.ModifierType.CONTROL_MASK |
-    Gdk.ModifierType.SHIFT_MASK |
-    Gdk.ModifierType.ALT_MASK |
-    Gdk.ModifierType.SUPER_MASK |
-    Gdk.ModifierType.HYPER_MASK |
-    Gdk.ModifierType.META_MASK;
+const GDK_MODIFIER_MASKS = Object.freeze({
+    Control_L: Gdk.ModifierType.CONTROL_MASK,
+    Alt_L: Gdk.ModifierType.ALT_MASK,
+    Shift_L: Gdk.ModifierType.SHIFT_MASK,
+    Super_L: Gdk.ModifierType.SUPER_MASK,
+    Hyper_L: Gdk.ModifierType.HYPER_MASK,
+    Meta_L: Gdk.ModifierType.META_MASK,
+});
 
-const MODIFIER_FLAG_ENTRIES = [
-    { mask: Gdk.ModifierType.CONTROL_MASK, tag: '<Control>', label: 'Ctrl' },
-    { mask: Gdk.ModifierType.ALT_MASK, tag: '<Alt>', label: 'Alt' },
-    { mask: Gdk.ModifierType.SHIFT_MASK, tag: '<Shift>', label: 'Shift' },
-    { mask: Gdk.ModifierType.SUPER_MASK, tag: '<Super>', label: 'Super' },
-    { mask: Gdk.ModifierType.HYPER_MASK, tag: '<Hyper>', label: 'Hyper' },
-    { mask: Gdk.ModifierType.META_MASK, tag: '<Meta>', label: 'Meta' },
-];
+const CAPTURE_MODIFIER_MASK = Object.values(GDK_MODIFIER_MASKS)
+    .reduce((acc, mask) => acc | mask, 0);
+
+const MODIFIER_FLAG_ENTRIES = Object.freeze(
+    CANONICAL_MODIFIERS.map((entry) => ({
+        ...entry,
+        mask: GDK_MODIFIER_MASKS[entry.keyName],
+    }))
+);
 
 const KEYVAL_MODIFIER_MASK = new Map([
     [Gdk.KEY_Control_L, Gdk.ModifierType.CONTROL_MASK],
@@ -66,6 +81,20 @@ const PURE_MODIFIER_KEYVALS = new Set([
 
 const LOOKING_GLASS_CSS = `
 .osk-lg-window {
+    --window-bg-color: #22242a;
+    --window-fg-color: #ffffff;
+    --view-bg-color: #22242a;
+    --view-fg-color: #ffffff;
+    --headerbar-bg-color: #2e2e33;
+    --headerbar-fg-color: #ffffff;
+    --headerbar-border-color: rgba(255, 255, 255, 0.12);
+    --card-bg-color: rgba(255, 255, 255, 0.07);
+    --card-fg-color: #ffffff;
+    --dialog-bg-color: #22242a;
+    --dialog-fg-color: #ffffff;
+    --popover-bg-color: #2b2d35;
+    --popover-fg-color: #ffffff;
+    --shade-color: rgba(0, 0, 0, 0.36);
     background-color: rgba(34, 36, 42, 0.94);
     color: #ffffff;
 }
@@ -73,6 +102,11 @@ const LOOKING_GLASS_CSS = `
 .osk-lg-window headerbar {
     background-color: rgba(46, 46, 51, 0.96);
     border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+    color: #ffffff;
+}
+
+.osk-lg-window headerbar .title,
+.osk-lg-window preferencesgroup .heading {
     color: #ffffff;
 }
 
@@ -93,8 +127,23 @@ const LOOKING_GLASS_CSS = `
 }
 
 .osk-lg-window .subtitle,
-.osk-lg-window .dim-label {
+.osk-lg-window .dim-label,
+.osk-lg-window preferencesgroup .description {
     color: rgba(255, 255, 255, 0.72);
+}
+
+.osk-lg-window scale trough {
+    background-color: rgba(255, 255, 255, 0.16);
+}
+
+.osk-lg-window scale value {
+    color: #ffffff;
+}
+
+.osk-lg-window popover > contents {
+    background-color: #2b2d35;
+    color: #ffffff;
+    border: 1px solid rgba(255, 255, 255, 0.14);
 }
 
 .osk-lg-keycap {
@@ -151,6 +200,56 @@ const LOOKING_GLASS_CSS = `
 }
 `;
 
+const _displayCssProviders = new Map();
+
+/**
+ * Applies scoped Looking Glass dark CSS (`.osk-lg-window`) to an `osk-joy`
+ * preferences or dialog window without mutating global application styling,
+ * refcounting the per-display `Gtk.CssProvider` until the last window destroys.
+ *
+ * @param {Gtk.Window} window Window instance to style and track.
+ */
+function acquireLookingGlassTheme(window) {
+    window.add_css_class('osk-lg-window');
+
+    const display = window.get_display() ?? Gdk.Display.get_default();
+    if (display) {
+        let entry = _displayCssProviders.get(display);
+        if (!entry) {
+            const provider = new Gtk.CssProvider();
+            provider.load_from_string(LOOKING_GLASS_CSS);
+            Gtk.StyleContext.add_provider_for_display(
+                display,
+                provider,
+                Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+            );
+            entry = { count: 0, provider };
+            _displayCssProviders.set(display, entry);
+        }
+        entry.count++;
+    }
+
+    let released = false;
+    window.connect('destroy', () => {
+        if (released)
+            return;
+        released = true;
+
+        if (!display)
+            return;
+
+        const entry = _displayCssProviders.get(display);
+        if (!entry)
+            return;
+
+        entry.count--;
+        if (entry.count <= 0) {
+            _displayCssProviders.delete(display);
+            Gtk.StyleContext.remove_provider_for_display(display, entry.provider);
+        }
+    });
+}
+
 function readGlobalBindings(settings) {
     const raw = settings.get_value('global-button-bindings').deepUnpack();
     const resolved = { ...DEFAULT_GLOBAL_ACCELS };
@@ -205,6 +304,74 @@ function createScaleRow(settings, { key, title, subtitle, lower, upper, step = 1
     return row;
 }
 
+/**
+ * Creates a bidirectional GSettings-backed `Adw.ComboRow` for an enum string key,
+ * disconnecting its signals when the owning preferences window is destroyed.
+ *
+ * @param {Gtk.Window} window Owning preferences window.
+ * @param {Gio.Settings} settings Extension GSettings instance.
+ * @param {{
+ *   key: string,
+ *   title: string,
+ *   subtitle?: string|null,
+ *   values: readonly string[],
+ *   getLabel: (value: string) => string,
+ *   getSubtitle?: ((value: string) => string)|null,
+ *   normalize: (raw: string) => string,
+ * }} options ComboRow configuration and callbacks.
+ * @returns {Adw.ComboRow} Bound combo row widget.
+ */
+function createEnumComboRow(window, settings, {
+    key,
+    title,
+    subtitle = null,
+    values,
+    getLabel,
+    getSubtitle = null,
+    normalize,
+}) {
+    const row = new Adw.ComboRow({
+        title,
+        model: Gtk.StringList.new(values.map((id) => getLabel(id))),
+    });
+    if (subtitle !== null)
+        row.subtitle = subtitle;
+
+    const syncFromSettings = () => {
+        const value = normalize(settings.get_string(key));
+        const selected = Math.max(0, values.indexOf(value));
+        if (row.selected !== selected)
+            row.selected = selected;
+        if (getSubtitle)
+            row.subtitle = getSubtitle(value);
+    };
+    syncFromSettings();
+
+    let rowSignalId = row.connect('notify::selected', () => {
+        const nextValue = values[row.selected];
+        if (nextValue === undefined)
+            return;
+        if (getSubtitle)
+            row.subtitle = getSubtitle(nextValue);
+        if (settings.get_string(key) !== nextValue)
+            settings.set_string(key, nextValue);
+    });
+    let settingsSignalId = settings.connect(`changed::${key}`, syncFromSettings);
+
+    window.connect('destroy', () => {
+        if (rowSignalId) {
+            row.disconnect(rowSignalId);
+            rowSignalId = 0;
+        }
+        if (settingsSignalId) {
+            settings.disconnect(settingsSignalId);
+            settingsSignalId = 0;
+        }
+    });
+
+    return row;
+}
+
 function formatHoldingLabel(modsMask) {
     const active = MODIFIER_FLAG_ENTRIES
         .filter(({ mask }) => (modsMask & mask) !== 0)
@@ -238,45 +405,30 @@ function createNonFocusableButton(label) {
 }
 
 /**
- * Opens a modal Looking Glass-styled hotkey capture dialog intercepting all key presses.
+ * Creates a styled controller button glyph badge label.
  *
- * @param {Gtk.Window} parentWindow Parent configuration window.
- * @param {{ id: string, glyph: string, name: string, defaultAccel: string }} buttonMeta Target button metadata.
- * @param {string} currentAccel Currently configured accelerator string.
- * @param {(nextAccel: string) => void} onCommit Callback invoked with the committed accelerator string.
+ * @param {string} glyph Button symbol or short label.
+ * @returns {Gtk.Label} Styled glyph badge widget.
  */
-function _openHotkeyCaptureDialog(parentWindow, buttonMeta, currentAccel, onCommit) {
-    const captureWin = new Adw.Window({
-        title: `Set Hotkey — ${buttonMeta.name}`,
-        transient_for: parentWindow,
-        modal: true,
-        default_width: 480,
-        default_height: 310,
-        resizable: false,
+function createGlyphBadge(glyph) {
+    const badge = new Gtk.Label({
+        label: glyph,
+        valign: Gtk.Align.CENTER,
+        halign: Gtk.Align.CENTER,
+        xalign: 0.5,
+        justify: Gtk.Justification.CENTER,
     });
-    captureWin.add_css_class('osk-lg-window');
+    badge.add_css_class('osk-lg-keycap');
+    badge.add_css_class('osk-lg-glyph-badge');
+    return badge;
+}
 
-    const toolbarView = new Adw.ToolbarView();
-    toolbarView.add_top_bar(new Adw.HeaderBar());
-
-    const content = new Gtk.Box({
-        orientation: Gtk.Orientation.VERTICAL,
-        spacing: 16,
-        margin_top: 20,
-        margin_bottom: 20,
-        margin_start: 20,
-        margin_end: 20,
-    });
-
+function createCaptureTargetRow(buttonMeta, currentAccel) {
     const targetRow = new Gtk.Box({
         orientation: Gtk.Orientation.HORIZONTAL,
         spacing: 10,
     });
-    const glyphBadge = new Gtk.Label({
-        label: buttonMeta.glyph,
-        valign: Gtk.Align.CENTER,
-    });
-    glyphBadge.add_css_class('osk-lg-keycap');
+    const glyphBadge = createGlyphBadge(buttonMeta.glyph);
 
     const targetInfo = new Gtk.Box({
         orientation: Gtk.Orientation.VERTICAL,
@@ -296,7 +448,10 @@ function _openHotkeyCaptureDialog(parentWindow, buttonMeta, currentAccel, onComm
     targetInfo.append(currentLabel);
     targetRow.append(glyphBadge);
     targetRow.append(targetInfo);
+    return targetRow;
+}
 
+function createCapturePromptBox() {
     const captureBox = new Gtk.Box({
         orientation: Gtk.Orientation.VERTICAL,
         spacing: 8,
@@ -318,6 +473,89 @@ function _openHotkeyCaptureDialog(parentWindow, buttonMeta, currentAccel, onComm
 
     captureBox.append(promptLabel);
     captureBox.append(holdingLabel);
+    return { captureBox, holdingLabel };
+}
+
+function attachCaptureKeyController(captureWin, holdingLabel, onCommit) {
+    const keyController = new Gtk.EventControllerKey({
+        propagation_phase: Gtk.PropagationPhase.CAPTURE,
+    });
+
+    const keyPressedId = keyController.connect('key-pressed', (_ctrl, keyval, _keycode, state) => {
+        if (PURE_MODIFIER_KEYVALS.has(keyval)) {
+            const heldMask = (state | (KEYVAL_MODIFIER_MASK.get(keyval) ?? 0)) & CAPTURE_MODIFIER_MASK;
+            holdingLabel.set_label(formatHoldingLabel(heldMask));
+            return Gdk.EVENT_STOP;
+        }
+
+        const mods = state & CAPTURE_MODIFIER_MASK;
+        const accel = Gtk.accelerator_name(keyval, mods);
+        const parsed = parseAccelerator(accel) ?? buildFallbackAccelerator(keyval, mods);
+        if (!parsed)
+            return Gdk.EVENT_STOP;
+
+        onCommit(parsed.normalized);
+        return Gdk.EVENT_STOP;
+    });
+
+    const keyReleasedId = keyController.connect('key-released', (_ctrl, keyval, _keycode, state) => {
+        if (PURE_MODIFIER_KEYVALS.has(keyval)) {
+            const heldMask = (state & ~(KEYVAL_MODIFIER_MASK.get(keyval) ?? 0)) & CAPTURE_MODIFIER_MASK;
+            holdingLabel.set_label(formatHoldingLabel(heldMask));
+        }
+    });
+
+    const modifiersId = keyController.connect('modifiers', (_ctrl, state) => {
+        holdingLabel.set_label(formatHoldingLabel(state & CAPTURE_MODIFIER_MASK));
+        return Gdk.EVENT_PROPAGATE;
+    });
+
+    captureWin.add_controller(keyController);
+
+    let cleanedUp = false;
+    captureWin.connect('destroy', () => {
+        if (cleanedUp)
+            return;
+        cleanedUp = true;
+        keyController.disconnect(keyPressedId);
+        keyController.disconnect(keyReleasedId);
+        keyController.disconnect(modifiersId);
+    });
+}
+
+/**
+ * Opens a modal Looking Glass-styled hotkey capture dialog intercepting all key presses.
+ *
+ * @param {Gtk.Window} parentWindow Parent configuration window.
+ * @param {{ id: string, glyph: string, name: string, defaultAccel: string }} buttonMeta Target button metadata.
+ * @param {string} currentAccel Currently configured accelerator string.
+ * @param {(nextAccel: string) => void} onCommit Callback invoked with the committed accelerator string.
+ */
+function openHotkeyCaptureDialog(parentWindow, buttonMeta, currentAccel, onCommit) {
+    const captureWin = new Adw.Window({
+        title: `Set Hotkey — ${buttonMeta.name}`,
+        transient_for: parentWindow,
+        destroy_with_parent: true,
+        modal: true,
+        default_width: 480,
+        default_height: 310,
+        resizable: false,
+    });
+    acquireLookingGlassTheme(captureWin);
+
+    const toolbarView = new Adw.ToolbarView();
+    toolbarView.add_top_bar(new Adw.HeaderBar());
+
+    const content = new Gtk.Box({
+        orientation: Gtk.Orientation.VERTICAL,
+        spacing: 16,
+        margin_top: 20,
+        margin_bottom: 20,
+        margin_start: 20,
+        margin_end: 20,
+    });
+
+    const { captureBox, holdingLabel } = createCapturePromptBox();
 
     const footer = new Gtk.Box({
         orientation: Gtk.Orientation.HORIZONTAL,
@@ -349,59 +587,67 @@ function _openHotkeyCaptureDialog(parentWindow, buttonMeta, currentAccel, onComm
     footer.append(resetBtn);
     footer.append(cancelBtn);
 
-    content.append(targetRow);
+    content.append(createCaptureTargetRow(buttonMeta, currentAccel));
     content.append(captureBox);
     content.append(footer);
     toolbarView.set_content(content);
     captureWin.set_content(toolbarView);
 
-    const keyController = new Gtk.EventControllerKey({
-        propagation_phase: Gtk.PropagationPhase.CAPTURE,
-    });
-
-    const keyPressedId = keyController.connect('key-pressed', (_ctrl, keyval, _keycode, state) => {
-        if (PURE_MODIFIER_KEYVALS.has(keyval)) {
-            const heldMask = (state | (KEYVAL_MODIFIER_MASK.get(keyval) ?? 0)) & CAPTURE_MODIFIER_MASK;
-            holdingLabel.set_label(formatHoldingLabel(heldMask));
-            return Gdk.EVENT_STOP;
-        }
-
-        const mods = state & CAPTURE_MODIFIER_MASK;
-        const accel = Gtk.accelerator_name(keyval, mods);
-        const parsed = parseAccelerator(accel) ?? buildFallbackAccelerator(keyval, mods);
-        if (!parsed)
-            return Gdk.EVENT_STOP;
-
-        commitAndClose(parsed.normalized);
-        return Gdk.EVENT_STOP;
-    });
-
-    const keyReleasedId = keyController.connect('key-released', (_ctrl, keyval, _keycode, state) => {
-        if (PURE_MODIFIER_KEYVALS.has(keyval)) {
-            const heldMask = (state & ~(KEYVAL_MODIFIER_MASK.get(keyval) ?? 0)) & CAPTURE_MODIFIER_MASK;
-            holdingLabel.set_label(formatHoldingLabel(heldMask));
-        }
-    });
-
-    const modifiersId = keyController.connect('modifiers', (_ctrl, state) => {
-        holdingLabel.set_label(formatHoldingLabel(state & CAPTURE_MODIFIER_MASK));
-        return Gdk.EVENT_PROPAGATE;
-    });
-
-    captureWin.add_controller(keyController);
-
-    let cleanedUp = false;
-    const cleanupController = () => {
-        if (cleanedUp)
-            return;
-        cleanedUp = true;
-        keyController.disconnect(keyPressedId);
-        keyController.disconnect(keyReleasedId);
-        keyController.disconnect(modifiersId);
-    };
-    captureWin.connect('destroy', cleanupController);
-
+    attachCaptureKeyController(captureWin, holdingLabel, commitAndClose);
     captureWin.present();
+}
+
+function updateKeycapLabel(labelWidget, accelStr) {
+    labelWidget.set_label(formatAcceleratorHuman(accelStr));
+    if (parseAccelerator(accelStr))
+        labelWidget.remove_css_class('osk-lg-keycap-disabled');
+    else
+        labelWidget.add_css_class('osk-lg-keycap-disabled');
+}
+
+function syncGlobalKeysRows(settings, faceGroup, backGroup, rowControls, keycapLabels) {
+    const style = settings.get_string('button-label-style');
+    const descriptions = getGlobalKeysGroupDescriptions(style);
+    faceGroup.set_description(descriptions.face);
+    backGroup.set_description(descriptions.back);
+
+    const bindings = readGlobalBindings(settings);
+    for (const buttonMeta of getConfigurableButtonsForStyle(style)) {
+        const controls = rowControls.get(buttonMeta.id);
+        if (controls) {
+            controls.row.set_title(buttonMeta.name);
+            controls.glyphBadge.set_label(buttonMeta.glyph);
+        }
+        const labelWidget = keycapLabels.get(buttonMeta.id);
+        if (labelWidget)
+            updateKeycapLabel(labelWidget, bindings[buttonMeta.id]);
+    }
+}
+
+function createGlobalKeyRow(buttonMeta, glyphSizeGroup, onActivate) {
+    const row = new Adw.ActionRow({
+        title: buttonMeta.name,
+        subtitle: `Default: ${formatAcceleratorHuman(buttonMeta.defaultAccel)}`,
+        activatable: true,
+    });
+
+    const glyphBadge = createGlyphBadge(buttonMeta.glyph);
+    glyphSizeGroup.add_widget(glyphBadge);
+    row.add_prefix(glyphBadge);
+
+    const bindingLabel = new Gtk.Label({
+        label: '',
+        valign: Gtk.Align.CENTER,
+    });
+    bindingLabel.add_css_class('osk-lg-keycap');
+    row.add_suffix(bindingLabel);
+    row.add_suffix(new Gtk.Image({
+        icon_name: 'go-next-symbolic',
+        valign: Gtk.Align.CENTER,
+    }));
+
+    row.connect('activated', onActivate);
+    return { row, glyphBadge, bindingLabel };
 }
 
 /**
@@ -410,15 +656,16 @@ function _openHotkeyCaptureDialog(parentWindow, buttonMeta, currentAccel, onComm
  * @param {Gtk.Window} parentWindow Parent preferences window.
  * @param {Gio.Settings} settings Extension GSettings instance.
  */
-function _openGlobalKeysWindow(parentWindow, settings) {
+function openGlobalKeysWindow(parentWindow, settings) {
     const configWin = new Adw.Window({
         title: 'Configure Global Keys',
         transient_for: parentWindow,
+        destroy_with_parent: true,
         modal: true,
         default_width: 580,
         default_height: 640,
     });
-    configWin.add_css_class('osk-lg-window');
+    acquireLookingGlassTheme(configWin);
 
     const toolbarView = new Adw.ToolbarView();
     const headerBar = new Adw.HeaderBar();
@@ -435,94 +682,56 @@ function _openGlobalKeysWindow(parentWindow, settings) {
     toolbarView.add_top_bar(headerBar);
 
     const page = new Adw.PreferencesPage();
-    const faceGroup = new Adw.PreferencesGroup({
-        title: 'Face Buttons',
-        description: 'Desktop hotkeys emitted by Cross, Circle, Square, and Triangle while the OSK is hidden',
-    });
-    const backGroup = new Adw.PreferencesGroup({
-        title: 'Back Buttons',
-        description: 'Desktop hotkeys emitted by bumpers (L1/R1) and triggers (L2/R2) while the OSK is hidden',
-    });
+    const faceGroup = new Adw.PreferencesGroup({ title: 'Face Buttons' });
+    const backGroup = new Adw.PreferencesGroup({ title: 'Back Buttons' });
 
     const keycapLabels = new Map();
+    const rowControls = new Map();
     const glyphSizeGroup = new Gtk.SizeGroup({ mode: Gtk.SizeGroupMode.HORIZONTAL });
 
-    const updateKeycapLabel = (labelWidget, accelStr) => {
-        labelWidget.set_label(formatAcceleratorHuman(accelStr));
-        if (parseAccelerator(accelStr))
-            labelWidget.remove_css_class('osk-lg-keycap-disabled');
-        else
-            labelWidget.add_css_class('osk-lg-keycap-disabled');
-    };
+    const styledButtons = getConfigurableButtonsForStyle(settings.get_string('button-label-style'));
+    for (const buttonMeta of styledButtons) {
+        const buttonId = buttonMeta.id;
+        const { row, glyphBadge, bindingLabel } = createGlobalKeyRow(
+            buttonMeta,
+            glyphSizeGroup,
+            () => {
+                const currentBindings = readGlobalBindings(settings);
+                const currentStyle = settings.get_string('button-label-style');
+                const latestMeta =
+                    getConfigurableButtonsForStyle(currentStyle).find((item) => item.id === buttonId) ??
+                    buttonMeta;
+                openHotkeyCaptureDialog(
+                    configWin,
+                    latestMeta,
+                    currentBindings[buttonId],
+                    (nextAccel) => {
+                        const updated = readGlobalBindings(settings);
+                        updated[buttonId] = nextAccel;
+                        writeGlobalBindings(settings, updated);
+                    }
+                );
+            }
+        );
 
-    const syncRows = () => {
-        const bindings = readGlobalBindings(settings);
-        for (const { id } of GLOBAL_CONFIGURABLE_BUTTONS) {
-            const labelWidget = keycapLabels.get(id);
-            if (labelWidget)
-                updateKeycapLabel(labelWidget, bindings[id]);
-        }
-    };
-
-    for (const buttonMeta of GLOBAL_CONFIGURABLE_BUTTONS) {
-        const row = new Adw.ActionRow({
-            title: buttonMeta.name,
-            subtitle: `Default: ${formatAcceleratorHuman(buttonMeta.defaultAccel)}`,
-            activatable: true,
-        });
-
-        const glyphBadge = new Gtk.Label({
-            label: buttonMeta.glyph,
-            valign: Gtk.Align.CENTER,
-            halign: Gtk.Align.CENTER,
-            xalign: 0.5,
-            justify: Gtk.Justification.CENTER,
-        });
-        glyphBadge.add_css_class('osk-lg-keycap');
-        glyphBadge.add_css_class('osk-lg-glyph-badge');
-        glyphSizeGroup.add_widget(glyphBadge);
-        row.add_prefix(glyphBadge);
-
-        const bindingLabel = new Gtk.Label({
-            label: '',
-            valign: Gtk.Align.CENTER,
-        });
-        bindingLabel.add_css_class('osk-lg-keycap');
-        keycapLabels.set(buttonMeta.id, bindingLabel);
-        row.add_suffix(bindingLabel);
-        row.add_suffix(new Gtk.Image({
-            icon_name: 'go-next-symbolic',
-            valign: Gtk.Align.CENTER,
-        }));
-
-        row.connect('activated', () => {
-            const currentBindings = readGlobalBindings(settings);
-            _openHotkeyCaptureDialog(
-                configWin,
-                buttonMeta,
-                currentBindings[buttonMeta.id],
-                (nextAccel) => {
-                    const updated = readGlobalBindings(settings);
-                    updated[buttonMeta.id] = nextAccel;
-                    writeGlobalBindings(settings, updated);
-                }
-            );
-        });
-
+        rowControls.set(buttonId, { row, glyphBadge });
+        keycapLabels.set(buttonId, bindingLabel);
         if (buttonMeta.group === 'face')
             faceGroup.add(row);
         else
             backGroup.add(row);
     }
 
+    const syncRows = () => syncGlobalKeysRows(settings, faceGroup, backGroup, rowControls, keycapLabels);
     syncRows();
 
-    let signalId = settings.connect('changed::global-button-bindings', syncRows);
+    const signalIds = [
+        settings.connect('changed::global-button-bindings', syncRows),
+        settings.connect('changed::button-label-style', syncRows),
+    ];
     const disconnectSettings = () => {
-        if (!signalId)
-            return;
-        settings.disconnect(signalId);
-        signalId = 0;
+        while (signalIds.length > 0)
+            settings.disconnect(signalIds.pop());
     };
     configWin.connect('close-request', () => {
         disconnectSettings();
@@ -550,10 +759,7 @@ export default class OskJoyPreferences extends ExtensionPreferences {
     fillPreferencesWindow(window) {
         const settings = this.getSettings();
 
-        Adw.StyleManager.get_default().set_color_scheme(Adw.ColorScheme.FORCE_DARK);
-        this._attachLookingGlassCss(window);
-
-        window.add_css_class('osk-lg-window');
+        acquireLookingGlassTheme(window);
         window.set_default_size(640, 680);
 
         const page = new Adw.PreferencesPage({
@@ -561,6 +767,32 @@ export default class OskJoyPreferences extends ExtensionPreferences {
             icon_name: 'input-gaming-symbolic',
         });
 
+        page.add(this._buildInputDeliveryGroup(window, settings));
+        page.add(this._buildGlobalKeysGroup(window, settings));
+        page.add(this._buildOverlayDisplayGroup(settings));
+        page.add(this._buildAppearanceGroup(window, settings));
+        window.add(page);
+    }
+
+    _buildInputDeliveryGroup(window, settings) {
+        const inputDeliveryGroup = new Adw.PreferencesGroup({
+            title: 'Input Delivery',
+            description: 'Control whether typed text is sent live or buffered inside a modal grab and replayed on close',
+        });
+
+        inputDeliveryGroup.add(createEnumComboRow(window, settings, {
+            key: 'input-delivery-mode',
+            title: 'Input delivery',
+            values: INPUT_DELIVERY_MODES,
+            getLabel: (id) => INPUT_DELIVERY_MODE_META[id].label,
+            getSubtitle: (id) => INPUT_DELIVERY_MODE_META[id].description,
+            normalize: normalizeInputDeliveryMode,
+        }));
+
+        return inputDeliveryGroup;
+    }
+
+    _buildGlobalKeysGroup(window, settings) {
         const globalKeysGroup = new Adw.PreferencesGroup({
             title: 'Global Keys',
             description: 'Desktop controller actions while the on-screen keyboard overlay is closed',
@@ -582,13 +814,17 @@ export default class OskJoyPreferences extends ExtensionPreferences {
             valign: Gtk.Align.CENTER,
         }));
         configureGlobalRow.connect('activated', () => {
-            _openGlobalKeysWindow(window, settings);
+            openGlobalKeysWindow(window, settings);
         });
         globalKeysGroup.add(configureGlobalRow);
 
-        const typedOutputGroup = new Adw.PreferencesGroup({
-            title: 'Typed Output Display',
-            description: 'Floating Looking Glass typed-text preview shown while the overlay is open',
+        return globalKeysGroup;
+    }
+
+    _buildOverlayDisplayGroup(settings) {
+        const displayGroup = new Adw.PreferencesGroup({
+            title: 'Overlay Display',
+            description: 'On-screen typed text preview and header status messages shown while the overlay is open',
         });
 
         const showTypedRow = new Adw.SwitchRow({
@@ -596,7 +832,7 @@ export default class OskJoyPreferences extends ExtensionPreferences {
             subtitle: 'Display typed characters and editing keys on the keyboard overlay',
         });
         settings.bind('show-typed-output', showTypedRow, 'active', Gio.SettingsBindFlags.DEFAULT);
-        typedOutputGroup.add(showTypedRow);
+        displayGroup.add(showTypedRow);
 
         const typedFontRow = createScaleRow(settings, {
             key: 'typed-output-font-size',
@@ -609,11 +845,31 @@ export default class OskJoyPreferences extends ExtensionPreferences {
             formatValue: (v) => `${Math.round(v)} px`,
         });
         settings.bind('show-typed-output', typedFontRow, 'sensitive', Gio.SettingsBindFlags.GET);
-        typedOutputGroup.add(typedFontRow);
+        displayGroup.add(typedFontRow);
 
+        const showStatusRow = new Adw.SwitchRow({
+            title: 'Show status messages',
+            subtitle: 'Display controller connection status and pressed section or button messages in the overlay header',
+        });
+        settings.bind('show-status-messages', showStatusRow, 'active', Gio.SettingsBindFlags.DEFAULT);
+        displayGroup.add(showStatusRow);
+
+        return displayGroup;
+    }
+
+    _buildAppearanceGroup(window, settings) {
         const appearanceGroup = new Adw.PreferencesGroup({
             title: 'Appearance',
         });
+
+        appearanceGroup.add(createEnumComboRow(window, settings, {
+            key: 'button-label-style',
+            title: 'Controller button labels',
+            subtitle: 'Button symbols and shoulder/trigger labels in the overlay and preferences',
+            values: BUTTON_STYLE_IDS,
+            getLabel: (id) => formatButtonStyleChoiceLabel(id),
+            normalize: normalizeButtonStyle,
+        }));
 
         appearanceGroup.add(createScaleRow(settings, {
             key: 'ui-font-size',
@@ -637,31 +893,6 @@ export default class OskJoyPreferences extends ExtensionPreferences {
             formatValue: (v) => `${Math.round(v)}%`,
         }));
 
-        page.add(globalKeysGroup);
-        page.add(typedOutputGroup);
-        page.add(appearanceGroup);
-        window.add(page);
-    }
-
-    _attachLookingGlassCss(window) {
-        const display = window.get_display() ?? Gdk.Display.get_default();
-        if (!display)
-            return;
-
-        const provider = new Gtk.CssProvider();
-        provider.load_from_string(LOOKING_GLASS_CSS);
-        Gtk.StyleContext.add_provider_for_display(
-            display,
-            provider,
-            Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
-        );
-
-        let removed = false;
-        window.connect('destroy', () => {
-            if (removed)
-                return;
-            removed = true;
-            Gtk.StyleContext.remove_provider_for_display(display, provider);
-        });
+        return appearanceGroup;
     }
 }

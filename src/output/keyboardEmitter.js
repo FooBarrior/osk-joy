@@ -286,7 +286,7 @@ export class ClutterKeyboardEmitter extends KeyboardEmitter {
             const codePoint = ch.codePointAt(0);
             if (codePoint === undefined)
                 return;
-            keyval = Clutter.unicode_to_keysym(codePoint);
+            keyval = unicodeCodePointToKeyval(codePoint);
         }
 
         this.emitKeyval(keyval, options);
@@ -408,7 +408,7 @@ export class ClutterKeyboardEmitter extends KeyboardEmitter {
         if (!device)
             return;
 
-        const { exactUnshifted = false } = options ?? {};
+        const { exactUnshifted = false } = options;
         const liftShift = Boolean(exactUnshifted) && this._heldModifiers.has('shift');
         const timeUs = GLib.get_monotonic_time();
 
@@ -423,8 +423,8 @@ export class ClutterKeyboardEmitter extends KeyboardEmitter {
     }
 
     /**
-     * Releases any held keys and modifiers, disposes the underlying Clutter
-     * virtual device, and blocks further output.
+     * Releases any held keys and modifiers, clears the virtual device
+     * reference, and blocks further output.
      *
      * @override
      */
@@ -435,10 +435,6 @@ export class ClutterKeyboardEmitter extends KeyboardEmitter {
         this.releaseAllKeys();
         this.releaseAllModifiers();
         this._destroyed = true;
-        if (!this._virtualDevice)
-            return;
-
-        this._virtualDevice.run_dispose();
         this._virtualDevice = null;
     }
 
@@ -507,7 +503,7 @@ export class ClutterPointerEmitter extends PointerEmitter {
     }
 
     /**
-     * Disposes the underlying Clutter virtual pointer device and blocks further output.
+     * Clears the virtual pointer device reference and blocks further output.
      *
      * @override
      */
@@ -516,10 +512,6 @@ export class ClutterPointerEmitter extends PointerEmitter {
             return;
 
         this._destroyed = true;
-        if (!this._virtualDevice)
-            return;
-
-        this._virtualDevice.run_dispose();
         this._virtualDevice = null;
     }
 

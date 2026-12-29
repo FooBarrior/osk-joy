@@ -3,19 +3,32 @@
  * resolution for controller buttons.
  */
 
+import { getButtonDescriptor } from './buttonStyles.js';
+
+/**
+ * Canonical modifier metadata in key emission and display order.
+ *
+ * @type {readonly Readonly<{
+ *   keyName: 'Control_L'|'Alt_L'|'Shift_L'|'Super_L'|'Hyper_L'|'Meta_L',
+ *   tag: string,
+ *   label: string
+ * }>[]}
+ */
+export const CANONICAL_MODIFIERS = Object.freeze([
+    Object.freeze({ keyName: 'Control_L', tag: '<Control>', label: 'Ctrl' }),
+    Object.freeze({ keyName: 'Alt_L', tag: '<Alt>', label: 'Alt' }),
+    Object.freeze({ keyName: 'Shift_L', tag: '<Shift>', label: 'Shift' }),
+    Object.freeze({ keyName: 'Super_L', tag: '<Super>', label: 'Super' }),
+    Object.freeze({ keyName: 'Hyper_L', tag: '<Hyper>', label: 'Hyper' }),
+    Object.freeze({ keyName: 'Meta_L', tag: '<Meta>', label: 'Meta' }),
+]);
+
 /**
  * Canonical modifier key emission order and key token names.
  *
  * @type {readonly ('Control_L'|'Alt_L'|'Shift_L'|'Super_L'|'Hyper_L'|'Meta_L')[]}
  */
-const CANONICAL_MODIFIER_ORDER = Object.freeze([
-    'Control_L',
-    'Alt_L',
-    'Shift_L',
-    'Super_L',
-    'Hyper_L',
-    'Meta_L',
-]);
+const CANONICAL_MODIFIER_ORDER = Object.freeze(CANONICAL_MODIFIERS.map((mod) => mod.keyName));
 
 /** @type {Readonly<Record<string, string>>} */
 const MODIFIER_TAG_MAP = Object.freeze({
@@ -32,24 +45,14 @@ const MODIFIER_TAG_MAP = Object.freeze({
 });
 
 /** @type {Readonly<Record<string, string>>} */
-const MODIFIER_CANONICAL_TAGS = Object.freeze({
-    Control_L: '<Control>',
-    Alt_L: '<Alt>',
-    Shift_L: '<Shift>',
-    Super_L: '<Super>',
-    Hyper_L: '<Hyper>',
-    Meta_L: '<Meta>',
-});
+const MODIFIER_CANONICAL_TAGS = Object.freeze(
+    Object.fromEntries(CANONICAL_MODIFIERS.map((mod) => [mod.keyName, mod.tag]))
+);
 
 /** @type {Readonly<Record<string, string>>} */
-const MODIFIER_HUMAN_LABELS = Object.freeze({
-    Control_L: 'Ctrl',
-    Alt_L: 'Alt',
-    Shift_L: 'Shift',
-    Super_L: 'Super',
-    Hyper_L: 'Hyper',
-    Meta_L: 'Meta',
-});
+const MODIFIER_HUMAN_LABELS = Object.freeze(
+    Object.fromEntries(CANONICAL_MODIFIERS.map((mod) => [mod.keyName, mod.label]))
+);
 
 /** @type {Readonly<Record<string, string>>} */
 const KEY_HUMAN_LABELS = Object.freeze({
@@ -89,6 +92,17 @@ const KEY_HUMAN_LABELS = Object.freeze({
     underscore: '_',
 });
 
+const CONFIGURABLE_BUTTON_SPECS = Object.freeze([
+    { id: 'a', group: 'face', defaultAccel: 'space' },
+    { id: 'b', group: 'face', defaultAccel: 'Escape' },
+    { id: 'x', group: 'face', defaultAccel: 'Return' },
+    { id: 'y', group: 'face', defaultAccel: 'BackSpace' },
+    { id: 'l1', group: 'back', defaultAccel: '<Super>d' },
+    { id: 'r1', group: 'back', defaultAccel: '' },
+    { id: 'l2', group: 'back', defaultAccel: '' },
+    { id: 'r2', group: 'back', defaultAccel: 'F5' },
+]);
+
 /**
  * Metadata and default bindings for configurable Global Keys buttons.
  *
@@ -100,16 +114,18 @@ const KEY_HUMAN_LABELS = Object.freeze({
  *   defaultAccel: string
  * }>[]}
  */
-export const GLOBAL_CONFIGURABLE_BUTTONS = Object.freeze([
-    Object.freeze({ id: 'a', group: 'face', glyph: '✕', name: 'Cross (Button South)', defaultAccel: 'space' }),
-    Object.freeze({ id: 'b', group: 'face', glyph: '○', name: 'Circle (Button East)', defaultAccel: 'Escape' }),
-    Object.freeze({ id: 'x', group: 'face', glyph: '□', name: 'Square (Button West)', defaultAccel: 'Return' }),
-    Object.freeze({ id: 'y', group: 'face', glyph: '△', name: 'Triangle (Button North)', defaultAccel: 'BackSpace' }),
-    Object.freeze({ id: 'l1', group: 'back', glyph: 'L1', name: 'Left Bumper (L1 / LB)', defaultAccel: '<Super>d' }),
-    Object.freeze({ id: 'r1', group: 'back', glyph: 'R1', name: 'Right Bumper (R1 / RB)', defaultAccel: '' }),
-    Object.freeze({ id: 'l2', group: 'back', glyph: 'L2', name: 'Left Trigger (L2 / LT)', defaultAccel: '' }),
-    Object.freeze({ id: 'r2', group: 'back', glyph: 'R2', name: 'Right Trigger (R2 / RT)', defaultAccel: 'F5' }),
-]);
+export const GLOBAL_CONFIGURABLE_BUTTONS = Object.freeze(
+    CONFIGURABLE_BUTTON_SPECS.map(({ id, group, defaultAccel }) => {
+        const descriptor = getButtonDescriptor(id, 'playstation');
+        return Object.freeze({
+            id,
+            group,
+            glyph: descriptor.glyph,
+            name: descriptor.name,
+            defaultAccel,
+        });
+    })
+);
 
 /**
  * Default GTK accelerator strings keyed by controller button ID.
@@ -119,6 +135,30 @@ export const GLOBAL_CONFIGURABLE_BUTTONS = Object.freeze([
 export const DEFAULT_GLOBAL_ACCELS = Object.freeze(
     Object.fromEntries(GLOBAL_CONFIGURABLE_BUTTONS.map((btn) => [btn.id, btn.defaultAccel]))
 );
+
+/**
+ * Returns `GLOBAL_CONFIGURABLE_BUTTONS` entries with `glyph` and `name`
+ * resolved for the given controller button label style.
+ *
+ * @param {string|null|undefined} style Button label style (`'playstation'|'xbox'`).
+ * @returns {Array<{
+ *   id: 'a'|'b'|'x'|'y'|'l1'|'r1'|'l2'|'r2',
+ *   group: 'face'|'back',
+ *   glyph: string,
+ *   name: string,
+ *   defaultAccel: string
+ * }>} Styled button metadata entries.
+ */
+export function getConfigurableButtonsForStyle(style) {
+    return GLOBAL_CONFIGURABLE_BUTTONS.map((item) => {
+        const descriptor = getButtonDescriptor(item.id, style);
+        return {
+            ...item,
+            glyph: descriptor ? descriptor.glyph : item.glyph,
+            name: descriptor ? descriptor.name : item.name,
+        };
+    });
+}
 
 function formatKeyTokenHuman(keyToken) {
     if (Object.hasOwn(KEY_HUMAN_LABELS, keyToken))

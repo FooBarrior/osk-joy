@@ -6,6 +6,8 @@
  * layer-contextual punctuation and editing keys.
  */
 
+import { BUTTON_STYLES, getButtonStyleSpec, normalizeButtonStyle } from './buttonStyles.js';
+
 /** @type {readonly Readonly<{ id: string, label: string, symbols: readonly string[] }>[]} */
 export const WHEEL_SECTIONS = Object.freeze([
     Object.freeze({ id: 'af', label: 'A–F', symbols: Object.freeze(['A', 'B', 'C', 'D', 'E', 'F']) }),
@@ -34,12 +36,7 @@ export const NUMBER_SHIFT_PAIRS = Object.freeze({
 export const FACE_BUTTON_ORDER = Object.freeze(['y', 'x', 'a', 'b']);
 
 /** @type {Readonly<Record<'y'|'x'|'a'|'b', string>>} */
-export const FACE_BUTTON_GLYPHS = Object.freeze({
-    y: '△',
-    x: '□',
-    a: '✕',
-    b: '○',
-});
+export const FACE_BUTTON_GLYPHS = BUTTON_STYLES.playstation.faceGlyphs;
 
 function charBinding(button, ch, shiftedOnly = false, shiftEmitChar = null) {
     return Object.freeze({
@@ -148,6 +145,7 @@ export class Keymap {
             super: false,
         };
         this._buttonLayer = 0;
+        this._buttonStyle = 'playstation';
     }
 
     /**
@@ -195,10 +193,12 @@ export class Keymap {
     /**
      * Returns whether any non-shift modifier (`control`, `alt`, `super`) is active.
      *
+     * @param {{ shift?: boolean, control?: boolean, alt?: boolean, super?: boolean }} [modifiers=this._modifiers] Modifier flags.
      * @returns {boolean} True when Control, Alt, or Super is active.
      */
-    isNonShiftModifierActive() {
-        return this._modifiers.control || this._modifiers.alt || this._modifiers.super;
+    isNonShiftModifierActive(modifiers = this._modifiers) {
+        const mods = modifiers ?? this._modifiers;
+        return Boolean(mods.control || mods.alt || mods.super);
     }
 
     /**
@@ -220,6 +220,24 @@ export class Keymap {
     }
 
     /**
+     * Sets the active controller button label style (`'playstation'` or `'xbox'`).
+     *
+     * @param {string|null|undefined} style Button label style identifier.
+     */
+    setButtonStyle(style) {
+        this._buttonStyle = normalizeButtonStyle(style);
+    }
+
+    /**
+     * Returns the active controller button label style.
+     *
+     * @returns {'playstation'|'xbox'} Current button label style.
+     */
+    getButtonStyle() {
+        return this._buttonStyle;
+    }
+
+    /**
      * Returns metadata for all 6 Layer 1 wheel sections.
      *
      * @returns {Array<{ index: number, id: string, label: string, symbols: string[] }>} Section descriptors.
@@ -237,6 +255,7 @@ export class Keymap {
      * Returns the 6 Layer 2 symbol entries for a Layer 1 section.
      *
      * @param {number|null} layer1Index Selected Layer 1 sector index (`0..5`).
+     * @param {{ shift?: boolean, control?: boolean, alt?: boolean, super?: boolean }} [modifiers=this._modifiers] Modifier flags.
      * @returns {Array<{
      *   index: number,
      *   display: string,
@@ -246,7 +265,7 @@ export class Keymap {
      *   exactUnshifted: boolean
      * }>|null} Symbol entries or null.
      */
-    getLayer2Symbols(layer1Index) {
+    getLayer2Symbols(layer1Index, modifiers = this._modifiers) {
         if (
             layer1Index === null ||
             !Number.isInteger(layer1Index) ||
@@ -257,8 +276,9 @@ export class Keymap {
         }
 
         const section = WHEEL_SECTIONS[layer1Index];
-        const nonShiftModActive = this.isNonShiftModifierActive();
-        const shiftActive = this._modifiers.shift;
+        const mods = modifiers ?? this._modifiers;
+        const nonShiftModActive = this.isNonShiftModifierActive(mods);
+        const shiftActive = Boolean(mods.shift);
 
         return section.symbols.map((symbol, index) =>
             this._resolveWheelEntry(symbol, index, shiftActive, nonShiftModActive)
@@ -270,6 +290,7 @@ export class Keymap {
      *
      * @param {number|null} layer1Index Layer 1 section index (`0..5`).
      * @param {number|null} layer2Index Layer 2 symbol index (`0..5`).
+     * @param {{ shift?: boolean, control?: boolean, alt?: boolean, super?: boolean }} [modifiers=this._modifiers] Modifier flags.
      * @returns {{
      *   index: number,
      *   display: string,
@@ -279,8 +300,8 @@ export class Keymap {
      *   exactUnshifted: boolean
      * }|null} Resolved symbol or null.
      */
-    resolveSymbol(layer1Index, layer2Index) {
-        const symbols = this.getLayer2Symbols(layer1Index);
+    resolveSymbol(layer1Index, layer2Index, modifiers = this._modifiers) {
+        const symbols = this.getLayer2Symbols(layer1Index, modifiers);
         if (
             !symbols ||
             layer2Index === null ||
@@ -295,9 +316,29 @@ export class Keymap {
     }
 
     /**
+     * Alias for `resolveSymbol()` supporting explicit modifier queries.
+     *
+     * @param {number|null} layer1Index Layer 1 section index (`0..5`).
+     * @param {number|null} layer2Index Layer 2 symbol index (`0..5`).
+     * @param {{ shift?: boolean, control?: boolean, alt?: boolean, super?: boolean }} [modifiers=this._modifiers] Modifier flags.
+     * @returns {{
+     *   index: number,
+     *   display: string,
+     *   cornerDisplay: string|null,
+     *   emitChar: string,
+     *   isDigit: boolean,
+     *   exactUnshifted: boolean
+     * }|null} Resolved symbol or null.
+     */
+    getSymbol(layer1Index, layer2Index, modifiers = this._modifiers) {
+        return this.resolveSymbol(layer1Index, layer2Index, modifiers);
+    }
+
+    /**
      * Returns face-button descriptors in `FACE_BUTTON_ORDER` for the idle or active layer.
      *
      * @param {number|null} layer1Index Active Layer 1 index (`0..5`), or `null` when idle.
+     * @param {{ shift?: boolean, control?: boolean, alt?: boolean, super?: boolean }} [modifiers=this._modifiers] Modifier flags.
      * @returns {Array<{
      *   button: string,
      *   glyph: string,
@@ -309,10 +350,13 @@ export class Keymap {
      *   exactUnshifted: boolean
      * }>|null} Ordered face-button descriptors or null if `layer1Index` is invalid.
      */
-    getFaceButtonBindings(layer1Index) {
+    getFaceButtonBindings(layer1Index, modifiers = this._modifiers) {
+        const faceGlyphs = getButtonStyleSpec(this._buttonStyle).faceGlyphs;
+
         if (layer1Index === null) {
             return FACE_BUTTON_ORDER.map((button) => ({
                 ...FACE_BUTTON_IDLE_BINDINGS[button],
+                glyph: faceGlyphs[button],
                 visible: true,
                 exactUnshifted: false,
             }));
@@ -327,8 +371,9 @@ export class Keymap {
         }
 
         const layerBindings = FACE_BUTTON_LAYER_BINDINGS[layer1Index];
-        const shiftActive = this._modifiers.shift;
-        const nonShiftModActive = this.isNonShiftModifierActive();
+        const mods = modifiers ?? this._modifiers;
+        const shiftActive = Boolean(mods.shift);
+        const nonShiftModActive = this.isNonShiftModifierActive(mods);
 
         return FACE_BUTTON_ORDER.map((button) => {
             const raw = layerBindings[button];
@@ -344,7 +389,7 @@ export class Keymap {
 
             return {
                 button: raw.button,
-                glyph: raw.glyph,
+                glyph: faceGlyphs[button],
                 label,
                 emitChar,
                 keyName: raw.keyName,
@@ -360,6 +405,7 @@ export class Keymap {
      *
      * @param {string} buttonName Logical face button name (`'y'|'x'|'a'|'b'`).
      * @param {number|null} layer1Index Active Layer 1 index (`0..5`), or `null` when idle.
+     * @param {{ shift?: boolean, control?: boolean, alt?: boolean, super?: boolean }} [modifiers=this._modifiers] Modifier flags.
      * @returns {{
      *   button: string,
      *   glyph: string,
@@ -371,8 +417,8 @@ export class Keymap {
      *   exactUnshifted: boolean
      * }|null} Visible binding descriptor or null.
      */
-    getButtonBinding(buttonName, layer1Index) {
-        const bindings = this.getFaceButtonBindings(layer1Index);
+    getButtonBinding(buttonName, layer1Index, modifiers = this._modifiers) {
+        const bindings = this.getFaceButtonBindings(layer1Index, modifiers);
         if (!bindings)
             return null;
 

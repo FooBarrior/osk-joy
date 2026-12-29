@@ -4,6 +4,6 @@
   "description": "Two-wheel layered on-screen keyboard controlled with gamepads",
   "version": 1,
   "shell-version": ["51"],
-  "session-modes": ["user"],
+  "session-modes": ["user", "unlock-dialog"],
   "settings-schema": "org.gnome.shell.extensions.osk-joy"
 }

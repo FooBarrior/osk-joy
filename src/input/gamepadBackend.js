@@ -2,6 +2,8 @@
  * Abstract gamepad backend interface and standard Linux evdev button names.
  */
 
+import { EventEmitter } from '../core/eventEmitter.js';
+
 /** @type {Readonly<Record<number, string>>} */
 export const MANETTE_BUTTON_NAMES = Object.freeze({
     0x130: 'a',
@@ -33,45 +35,7 @@ export const MANETTE_BUTTON_NAMES = Object.freeze({
  * - `'button'`: `{ deviceId, code, name, pressed }`
  * - `'availability-changed'`: `{ available, reason }`
  */
-export class GamepadBackend {
-    constructor() {
-        this._listeners = new Map();
-    }
-
-    /**
-     * Subscribes to backend events.
-     *
-     * @param {string} event Event name.
-     * @param {Function} handler Callback function.
-     * @returns {() => void} Unsubscribe callback.
-     */
-    on(event, handler) {
-        let handlers = this._listeners.get(event);
-        if (!handlers) {
-            handlers = new Set();
-            this._listeners.set(event, handlers);
-        }
-        handlers.add(handler);
-        return () => {
-            handlers.delete(handler);
-        };
-    }
-
-    /**
-     * Dispatches an event payload to subscribed handlers.
-     *
-     * @param {string} event Event name.
-     * @param {unknown} payload Event payload.
-     */
-    _emit(event, payload) {
-        const handlers = this._listeners.get(event);
-        if (!handlers)
-            return;
-
-        for (const handler of [...handlers])
-            handler(payload);
-    }
-
+export class GamepadBackend extends EventEmitter {
     /**
      * Starts device monitoring and input delivery.
      *

@@ -16,12 +16,15 @@ class OskJoyIndicator extends PanelMenu.Button {
      * @param {{
      *   onToggle?: (() => void)|null,
      *   onOpenPreferences?: (() => void)|null,
-     *   settings?: Gio.Settings|null
-     * }|(() => void)|null} [options={}] Indicator callbacks and GSettings instance.
+     *   settings?: Gio.Settings|null,
+     *   restricted?: boolean
+     * }|(() => void)|null} [options={}] Indicator callbacks, GSettings instance, and session restriction flag.
      */
     _init(options = {}) {
         super._init(0.5, 'Controller Ring OSK', false);
-        this._clickGesture?.set_enabled(false);
+        // GNOME Shell 51 PanelMenu.Button owns `_clickGesture`; disable it so
+        // `_toggleClickGesture` handles left-click toggle vs right-click menu.
+        this._clickGesture.set_enabled(false);
 
         const normalized = typeof options === 'function'
             ? { onToggle: options }
@@ -30,11 +33,14 @@ class OskJoyIndicator extends PanelMenu.Button {
             onToggle = null,
             onOpenPreferences = null,
             settings = null,
+            restricted = false,
         } = normalized;
 
         this._onToggle = onToggle;
         this._onOpenPreferences = onOpenPreferences;
         this._settings = settings;
+        this._restricted = Boolean(restricted);
+        this._restrictedItems = [];
         this._signalCleanups = [];
 
         this._icon = new St.Icon({
@@ -52,18 +58,35 @@ class OskJoyIndicator extends PanelMenu.Button {
         this._toggleClickGesture.set_required_button(0);
         this._toggleClickGestureId = this._toggleClickGesture.connect('recognize', () => {
             if (this._toggleClickGesture.get_button() === 3) {
-                this.menu?.toggle();
+                this.menu.toggle();
                 return;
             }
 
-            this.menu?.close(true);
+            this.menu.close(true);
             this._onToggle?.();
         });
         this.add_action(this._toggleClickGesture);
 
         this._buildMenu();
+        this.setRestrictedMode(this._restricted);
         this.setOverlayActive(false);
         this.setControllerConnected(false);
+    }
+
+    /**
+     * Shows or hides settings and Global Keys menu items for restricted session
+     * modes (`unlock-dialog` / `gdm`), closing the popup menu when restricted.
+     *
+     * @param {boolean} restricted Whether the current session mode is restricted.
+     */
+    setRestrictedMode(restricted) {
+        this._restricted = Boolean(restricted);
+
+        for (const item of this._restrictedItems)
+            item.visible = !this._restricted;
+
+        if (this._restricted)
+            this.menu.close(false);
     }
 
     /**
@@ -97,19 +120,40 @@ class OskJoyIndicator extends PanelMenu.Button {
         });
         this.menu.addMenuItem(toggleItem);
 
-        this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+        const topSep = new PopupMenu.PopupSeparatorMenuItem();
+        this.menu.addMenuItem(topSep);
 
-        this._addSettingsSwitchItem('Global Keys actions', 'desktop-keys-enabled');
-        this._addSettingsSwitchItem('Disable Global Keys on Steam', 'disable-desktop-keys-on-steam');
-        this._addSettingsSwitchItem('Show typed text on screen', 'show-typed-output');
+        const desktopKeysItem = this._addSettingsSwitchItem(
+            'Global Keys actions',
+            'desktop-keys-enabled'
+        );
+        const steamItem = this._addSettingsSwitchItem(
+            'Disable Global Keys on Steam',
+            'disable-desktop-keys-on-steam'
+        );
+        const typedOutputItem = this._addSettingsSwitchItem(
+            'Show typed text on screen',
+            'show-typed-output'
+        );
 
-        this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+        const bottomSep = new PopupMenu.PopupSeparatorMenuItem();
+        this.menu.addMenuItem(bottomSep);
 
         const settingsItem = new PopupMenu.PopupMenuItem('Settings');
         this._connectSignal(settingsItem, 'activate', () => {
-            this._onOpenPreferences?.();
+            if (!this._restricted)
+                this._onOpenPreferences?.();
         });
         this.menu.addMenuItem(settingsItem);
+
+        this._restrictedItems.push(
+            topSep,
+            desktopKeysItem,
+            steamItem,
+            typedOutputItem,
+            bottomSep,
+            settingsItem
+        );
     }
 
     _addSettingsSwitchItem(label, key) {
@@ -118,7 +162,7 @@ class OskJoyIndicator extends PanelMenu.Button {
         this.menu.addMenuItem(item);
 
         if (!this._settings)
-            return;
+            return item;
 
         this._connectSignal(item, 'toggled', (_menuItem, state) => {
             const next = Boolean(state);
@@ -133,6 +177,8 @@ class OskJoyIndicator extends PanelMenu.Button {
             if (item.state !== value)
                 item.setToggleState(value);
         });
+
+        return item;
     }
 
     _connectSignal(target, signalName, handler) {
@@ -141,7 +187,7 @@ class OskJoyIndicator extends PanelMenu.Button {
     }
 
     _onDestroy() {
-        for (const cleanup of this._signalCleanups ?? [])
+        for (const cleanup of this._signalCleanups)
             cleanup();
         this._signalCleanups = [];
 
@@ -150,6 +196,9 @@ class OskJoyIndicator extends PanelMenu.Button {
             this._toggleClickGestureId = 0;
         }
         this._toggleClickGesture = null;
+        this._icon = null;
+        this._restrictedItems = [];
+        this._restricted = false;
         this._onToggle = null;
         this._onOpenPreferences = null;
         this._settings = null;

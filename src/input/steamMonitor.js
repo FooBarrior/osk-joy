@@ -1,54 +1,51 @@
 import GLib from 'gi://GLib';
 import Gio from 'gi://Gio';
 
+import { EventEmitter } from '../core/eventEmitter.js';
+
+const TEXT_DECODER = new TextDecoder();
+const DEFAULT_POLL_INTERVAL_SEC = 2;
+
 /**
- * Monitors whether Steam is running by watching `~/.steam/steam.pid`, validating
- * `/proc/<pid>/comm`, and attaching a GLib child watch with targeted warning
- * suppression for non-child `waitid`/`waitpid` messages.
+ * Monitors whether Steam is running by watching `~/.steam/steam.pid` via
+ * `Gio.FileMonitor`, validating `/proc/<pid>/comm`, and polling `/proc/<pid>`
+ * coarsely only while a valid Steam PID is active.
+ *
+ * Emits `'changed'` with the current running boolean.
  */
-export class SteamMonitor {
+export class SteamMonitor extends EventEmitter {
     /**
      * @param {{
      *   steamDir?: string,
      *   procDir?: string,
      *   expectedComm?: string,
+     *   pollIntervalSec?: number,
+     *   pollIntervalMs?: number|null,
      *   timer?: { scheduleTimeout?: Function, cancelTimeout?: Function }|null
      * }} [options] Optional overrides for testing.
      */
     constructor(options = {}) {
+        super();
         this._steamDir = options.steamDir ?? GLib.build_filenamev([GLib.get_home_dir(), '.steam']);
         this._procDir = options.procDir ?? '/proc';
         this._expectedComm = options.expectedComm ?? 'steam';
+        this._pollIntervalSec =
+            Number.isFinite(options.pollIntervalSec) && options.pollIntervalSec > 0
+                ? options.pollIntervalSec
+                : DEFAULT_POLL_INTERVAL_SEC;
+        this._pollIntervalMs =
+            Number.isFinite(options.pollIntervalMs) && options.pollIntervalMs > 0
+                ? options.pollIntervalMs
+                : null;
         this._timer = options.timer ?? null;
         this._pidPath = GLib.build_filenamev([this._steamDir, 'steam.pid']);
 
-        this._listeners = new Map();
         this._running = false;
         this._destroyed = false;
         this._monitor = null;
         this._monitorSignalId = 0;
         this._watchedPid = null;
-        this._childWatchId = null;
-        this._logHandlerId = null;
-    }
-
-    /**
-     * Subscribes to monitor events (`'changed'`).
-     *
-     * @param {'changed'} eventName Event name.
-     * @param {(running: boolean) => void} handler Callback invoked with running state.
-     * @returns {() => void} Unsubscribe callback.
-     */
-    on(eventName, handler) {
-        let handlers = this._listeners.get(eventName);
-        if (!handlers) {
-            handlers = new Set();
-            this._listeners.set(eventName, handlers);
-        }
-        handlers.add(handler);
-        return () => {
-            handlers.delete(handler);
-        };
+        this._pollTimerId = null;
     }
 
     /**
@@ -92,8 +89,8 @@ export class SteamMonitor {
     }
 
     /**
-     * Stops monitoring, removes active child watches and GLib log handlers,
-     * and prevents further updates.
+     * Stops directory monitoring, cancels any active exit-poll timer, and
+     * prevents further updates.
      */
     destroy() {
         if (this._destroyed)
@@ -111,7 +108,7 @@ export class SteamMonitor {
         }
 
         this._clearWatch();
-        this._listeners.clear();
+        this._clearListeners();
         this._running = false;
     }
 
@@ -139,50 +136,70 @@ export class SteamMonitor {
         }
 
         this._watchedPid = pid;
-        this._logHandlerId = GLib.log_set_handler(
-            'GLib',
-            GLib.LogLevelFlags.LEVEL_WARNING,
-            (domain, level, msg) => {
-                if (
-                    msg?.includes(`waitid(pid:${pid},`) ||
-                    msg?.includes(`waitpid(pid:${pid})`)
-                ) {
-                    return;
-                }
-                GLib.log_default_handler(domain, level, msg, null);
-            }
-        );
-
-        this._childWatchId = GLib.child_watch_add(GLib.PRIORITY_DEFAULT, pid, () => {
-            if (this._watchedPid !== pid)
-                return;
-
-            // GLib removes the dispatched one-shot child-watch GSource automatically.
-            this._childWatchId = null;
-            this._clearWatch();
-            if (!this._destroyed)
-                this._recheck(pid);
-        });
-
-        // Guard against immediate exit or PID reuse right as the watch attaches.
-        if (!this._isExpectedProcess(pid)) {
-            this._clearWatch();
-            this._setRunning(false);
-            return;
-        }
-
+        this._startPollTimer(pid);
         this._setRunning(true);
     }
 
-    _clearWatch() {
-        if (this._childWatchId !== null) {
-            GLib.source_remove(this._childWatchId);
-            this._childWatchId = null;
+    _startPollTimer(pid) {
+        if (this._destroyed)
+            return;
+
+        if (this._timer && typeof this._timer.scheduleTimeout === 'function') {
+            const delayMs = this._pollIntervalMs ?? this._pollIntervalSec * 1000;
+            this._pollTimerId = this._timer.scheduleTimeout(delayMs, () => {
+                this._pollTimerId = null;
+                if (this._destroyed || this._watchedPid !== pid)
+                    return;
+
+                if (this._isExpectedProcess(pid)) {
+                    this._startPollTimer(pid);
+                    return;
+                }
+
+                this._clearWatch();
+                this._recheck(pid);
+            });
+            return;
         }
 
-        if (this._logHandlerId !== null) {
-            GLib.log_remove_handler('GLib', this._logHandlerId);
-            this._logHandlerId = null;
+        const onPoll = () => {
+            if (this._destroyed || this._watchedPid !== pid) {
+                this._pollTimerId = null;
+                return GLib.SOURCE_REMOVE;
+            }
+
+            if (this._isExpectedProcess(pid))
+                return GLib.SOURCE_CONTINUE;
+
+            this._pollTimerId = null;
+            this._clearWatch();
+            this._recheck(pid);
+            return GLib.SOURCE_REMOVE;
+        };
+
+        if (this._pollIntervalMs !== null) {
+            this._pollTimerId = GLib.timeout_add(
+                GLib.PRIORITY_DEFAULT,
+                this._pollIntervalMs,
+                onPoll
+            );
+            return;
+        }
+
+        this._pollTimerId = GLib.timeout_add_seconds(
+            GLib.PRIORITY_DEFAULT,
+            this._pollIntervalSec,
+            onPoll
+        );
+    }
+
+    _clearWatch() {
+        if (this._pollTimerId !== null) {
+            if (this._timer && typeof this._timer.cancelTimeout === 'function')
+                this._timer.cancelTimeout(this._pollTimerId);
+            else
+                GLib.source_remove(this._pollTimerId);
+            this._pollTimerId = null;
         }
 
         this._watchedPid = null;
@@ -222,7 +239,7 @@ export class SteamMonitor {
             const [ok, bytes] = GLib.file_get_contents(path);
             if (!ok)
                 return null;
-            return new TextDecoder().decode(bytes).trim();
+            return TEXT_DECODER.decode(bytes).trim();
         } catch {
             return null;
         }
@@ -235,14 +252,5 @@ export class SteamMonitor {
 
         this._running = next;
         this._emit('changed', next);
-    }
-
-    _emit(eventName, payload) {
-        const handlers = this._listeners.get(eventName);
-        if (!handlers)
-            return;
-
-        for (const handler of [...handlers])
-            handler(payload);
     }
 }

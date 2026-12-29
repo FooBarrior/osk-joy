@@ -4,7 +4,7 @@
     <key name="desktop-keys-enabled" type="b">
       <default>true</default>
       <summary>Enable Global Keys actions</summary>
-      <description>Map face buttons, L1, R2, D-pad, and right stick scroll when the keyboard overlay is hidden.</description>
+      <description>Map configurable face buttons, back buttons (L1, R1, L2, R2), D-pad, and right stick scroll when the keyboard overlay is hidden.</description>
     </key>
     <key name="disable-desktop-keys-on-steam" type="b">
       <default>true</default>
@@ -22,22 +22,46 @@
       <summary>Show typed output preview</summary>
       <description>Display a floating preview bar showing recently typed characters while the keyboard overlay is open.</description>
     </key>
+    <key name="show-status-messages" type="b">
+      <default>false</default>
+      <summary>Show overlay status messages</summary>
+      <description>Display controller connection status and pressed section or button messages in the overlay header.</description>
+    </key>
     <key name="ui-font-size" type="i">
       <range min="10" max="22"/>
       <default>12</default>
       <summary>UI font size</summary>
-      <description>Base font size in points (10-22) for wheel labels, face button hints, and status text.</description>
+      <description>Base font size in pixels (10-22) for wheel labels, face button hints, and status text.</description>
     </key>
     <key name="typed-output-font-size" type="i">
       <range min="10" max="32"/>
       <default>15</default>
       <summary>Typed output font size</summary>
-      <description>Font size in points (10-32) for the floating typed output preview bar.</description>
+      <description>Font size in pixels (10-32) for the floating typed output preview bar.</description>
     </key>
     <key name="global-button-bindings" type="a{ss}">
       <default>{'a': 'space', 'b': 'Escape', 'x': 'Return', 'y': 'BackSpace', 'l1': '&lt;Super&gt;d', 'r1': '', 'l2': '', 'r2': 'F5'}</default>
       <summary>Global button bindings</summary>
       <description>GTK accelerator strings mapped to controller buttons (a, b, x, y, l1, r1, l2, r2) when Global Keys mode is active.</description>
+    </key>
+    <key name="button-label-style" type="s">
+      <choices>
+        <choice value="playstation"/>
+        <choice value="xbox"/>
+      </choices>
+      <default>'playstation'</default>
+      <summary>Controller button label style</summary>
+      <description>Button glyph and label style displayed in the keyboard overlay and preferences ('playstation' or 'xbox').</description>
+    </key>
+    <key name="input-delivery-mode" type="s">
+      <choices>
+        <choice value="live"/>
+        <choice value="grab-and-replay"/>
+        <choice value="auto-steam"/>
+      </choices>
+      <default>'auto-steam'</default>
+      <summary>Input delivery mode</summary>
+      <description>How keyboard overlay input is delivered: 'live' sends every keystroke immediately, 'grab-and-replay' takes modal focus and replays buffered text on close, and 'auto-steam' types live normally and switches to grab-and-replay while Steam is running.</description>
     </key>
   </schema>
 </schemalist>

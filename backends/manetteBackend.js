@@ -1,4 +1,4 @@
-import { GamepadBackend, MANETTE_BUTTON_NAMES } from './gamepadBackend.js';
+import { GamepadBackend, MANETTE_BUTTON_NAMES } from '../src/input/gamepadBackend.js';
 
 const STICK_AXIS_MAP = Object.freeze({
     0x00: { stick: 'left', key: 'leftx' },
@@ -152,10 +152,13 @@ export class ManetteBackend extends GamepadBackend {
         if (!device || this._devices.has(device))
             return;
 
-        const guid = device.get_guid?.() || 'unknown';
+        const guid = device.get_guid() || 'unknown';
         const id = `${guid}#${this._nextDeviceSeq++}`;
-        const name = device.get_name?.() || 'Gamepad';
-        const hasSticks = Boolean(device.has_input?.(0x03, 0x00));
+        const name = device.get_name() || 'Gamepad';
+        const hasSticks =
+            typeof device.has_input === 'function'
+                ? Boolean(device.has_input(0x03, 0x00))
+                : false;
 
         const entry = {
             device,

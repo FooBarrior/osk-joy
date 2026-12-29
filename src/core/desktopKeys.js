@@ -2,23 +2,20 @@
  * Pure-JS global hotkey tracker and desktop controller bindings (Global Keys).
  */
 
-/** @type {Readonly<Record<string, readonly string[]>>} */
-export const DEFAULT_DESKTOP_BUTTONS = Object.freeze({
-    a: Object.freeze(['space']),
-    b: Object.freeze(['Escape']),
-    x: Object.freeze(['Return']),
-    y: Object.freeze(['BackSpace']),
-    l1: Object.freeze(['Super_L', 'd']),
-    r2: Object.freeze(['F5']),
-});
+import { DEFAULT_GLOBAL_ACCELS, buildDesktopButtonMap } from './accelerators.js';
+import { DPAD_KEY_MAP } from './activation.js';
+import { EventEmitter } from './eventEmitter.js';
 
-/** @type {Readonly<Record<'dpleft'|'dpright'|'dpup'|'dpdown', 'Left'|'Right'|'Up'|'Down'>>} */
-export const DEFAULT_DESKTOP_DPAD = Object.freeze({
-    dpleft: 'Left',
-    dpright: 'Right',
-    dpup: 'Up',
-    dpdown: 'Down',
-});
+/** @type {Readonly<Record<string, readonly string[]>>} */
+export const DEFAULT_DESKTOP_BUTTONS = Object.freeze(
+    Object.fromEntries(
+        Object.entries(buildDesktopButtonMap(DEFAULT_GLOBAL_ACCELS))
+            .map(([id, keys]) => [id, Object.freeze(keys)])
+    )
+);
+
+/** @type {Readonly<Record<'dpleft'|'dpup'|'dpdown'|'dpright', 'Left'|'Up'|'Down'|'Right'>>} */
+export const DEFAULT_DESKTOP_DPAD = DPAD_KEY_MAP;
 
 /** @type {Readonly<{ threshold: number, intervalMs: number }>} */
 export const DEFAULT_SCROLL_CONFIG = Object.freeze({
@@ -81,8 +78,10 @@ export class GlobalHotkeyTracker {
 /**
  * Maps gamepad buttons, D-pad arrows, and right-stick vertical deflection to
  * desktop key holds and continuous scroll steps while the OSK is hidden.
+ *
+ * Emits `'key-down'`, `'key-up'`, and `'scroll'`.
  */
-export class DesktopKeysController {
+export class DesktopKeysController extends EventEmitter {
     /**
      * @param {{
      *   buttonMap?: Record<string, readonly string[]>,
@@ -94,6 +93,7 @@ export class DesktopKeysController {
      * }} [options] Controller configuration options.
      */
     constructor(options = {}) {
+        super();
         this._buttonMap = options.buttonMap ?? DEFAULT_DESKTOP_BUTTONS;
         this._dpadMap = options.dpadMap ?? DEFAULT_DESKTOP_DPAD;
         this._scrollThreshold = options.scrollThreshold ?? DEFAULT_SCROLL_CONFIG.threshold;
@@ -101,31 +101,12 @@ export class DesktopKeysController {
         this._timer = options.timer ?? null;
         this._paused = Boolean(options.paused);
 
-        this._listeners = new Map();
-        this._heldKeys = [];
+        this._heldKeyCounts = new Map();
+        this._pressedButtons = new Set();
         this._dpadPressed = new Set();
         this._scrollDirection = null;
         this._scrollTimerId = null;
         this._scrollSessionId = 0;
-    }
-
-    /**
-     * Subscribes to desktop controller events.
-     *
-     * @param {'key-down'|'key-up'|'scroll'} eventName Event name.
-     * @param {Function} handler Callback function.
-     * @returns {() => void} Unsubscribe callback.
-     */
-    on(eventName, handler) {
-        let handlers = this._listeners.get(eventName);
-        if (!handlers) {
-            handlers = new Set();
-            this._listeners.set(eventName, handlers);
-        }
-        handlers.add(handler);
-        return () => {
-            handlers.delete(handler);
-        };
     }
 
     /**
@@ -209,12 +190,19 @@ export class DesktopKeysController {
             return false;
 
         if (isPressed) {
+            if (this._pressedButtons.has(name))
+                return true;
+            this._pressedButtons.add(name);
             for (const keyName of keys)
                 this._pressKey(keyName);
-        } else {
-            for (let i = keys.length - 1; i >= 0; i--)
-                this._releaseKey(keys[i]);
+            return true;
         }
+
+        if (!this._pressedButtons.delete(name))
+            return false;
+
+        for (let i = keys.length - 1; i >= 0; i--)
+            this._releaseKey(keys[i]);
         return true;
     }
 
@@ -248,37 +236,45 @@ export class DesktopKeysController {
      */
     releaseAll() {
         this._cancelScrollTimer();
-        if (this._heldKeys.length === 0)
+        this._pressedButtons.clear();
+        if (this._heldKeyCounts.size === 0)
             return;
 
-        const held = [...this._heldKeys];
-        this._heldKeys.length = 0;
+        const held = [...this._heldKeyCounts.keys()];
+        this._heldKeyCounts.clear();
         for (let i = held.length - 1; i >= 0; i--)
             this._emit('key-up', { keyName: held[i] });
     }
 
     /**
-     * Clears tracked D-pad state, scroll direction, and held keys.
+     * Clears tracked D-pad state, pressed buttons, scroll direction, and held keys.
      */
     reset() {
         this._dpadPressed.clear();
+        this._pressedButtons.clear();
         this._scrollDirection = null;
         this.releaseAll();
     }
 
     _pressKey(keyName) {
-        if (this._heldKeys.includes(keyName))
-            return;
-        this._heldKeys.push(keyName);
-        this._emit('key-down', { keyName });
+        const count = this._heldKeyCounts.get(keyName) ?? 0;
+        this._heldKeyCounts.set(keyName, count + 1);
+        if (count === 0)
+            this._emit('key-down', { keyName });
     }
 
     _releaseKey(keyName) {
-        const idx = this._heldKeys.lastIndexOf(keyName);
-        if (idx === -1)
+        const count = this._heldKeyCounts.get(keyName);
+        if (!count)
             return;
-        this._heldKeys.splice(idx, 1);
-        this._emit('key-up', { keyName });
+
+        if (count === 1) {
+            this._heldKeyCounts.delete(keyName);
+            this._emit('key-up', { keyName });
+            return;
+        }
+
+        this._heldKeyCounts.set(keyName, count - 1);
     }
 
     _startScrolling(direction) {
@@ -290,7 +286,7 @@ export class DesktopKeysController {
     }
 
     _scheduleScrollRepeat(direction, sessionId) {
-        if (!this._timer?.scheduleTimeout)
+        if (!this._timer || typeof this._timer.scheduleTimeout !== 'function')
             return;
 
         this._scrollTimerId = this._timer.scheduleTimeout(this._scrollIntervalMs, () => {
@@ -306,17 +302,8 @@ export class DesktopKeysController {
 
     _cancelScrollTimer() {
         this._scrollSessionId++;
-        if (this._scrollTimerId !== null && this._timer?.cancelTimeout)
+        if (this._scrollTimerId !== null && this._timer && typeof this._timer.cancelTimeout === 'function')
             this._timer.cancelTimeout(this._scrollTimerId);
         this._scrollTimerId = null;
-    }
-
-    _emit(eventName, payload) {
-        const handlers = this._listeners.get(eventName);
-        if (!handlers)
-            return;
-
-        for (const handler of [...handlers])
-            handler(payload);
     }
 }

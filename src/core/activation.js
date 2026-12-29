@@ -1,3 +1,4 @@
+import { EventEmitter } from './eventEmitter.js';
 import { angleToSector, clampStick } from './geometry.js';
 
 /** @type {Readonly<{ leftEnter: number, leftExit: number, rightEnter: number, rightHold: number, rightRelease: number }>} */
@@ -50,8 +51,11 @@ function normalizeControllerOptions(options) {
 /**
  * Dual-stick and gamepad-button activation state machine with hysteresis,
  * flick-and-release anti-wobble protection, momentary modifiers, and D-pad repeat.
+ *
+ * Emits `'state-changed'`, `'activate'`, `'modifier-changed'`,
+ * `'button-activate'`, and `'dpad-activate'`.
  */
-export class ActivationController {
+export class ActivationController extends EventEmitter {
     /**
      * @param {{
      *   thresholds?: Partial<typeof DEFAULT_THRESHOLDS>,
@@ -61,34 +65,15 @@ export class ActivationController {
      * }} [options] Controller configuration options.
      */
     constructor(options = {}) {
+        super();
         const normalized = normalizeControllerOptions(options);
         this._thresholds = { ...DEFAULT_THRESHOLDS, ...(normalized.thresholds ?? {}) };
         this._repeatDelayMs = normalized.repeatDelayMs ?? DEFAULT_REPEAT.delayMs;
         this._repeatIntervalMs = normalized.repeatIntervalMs ?? DEFAULT_REPEAT.intervalMs;
         this._timer = normalized.timer ?? null;
-        this._listeners = new Map();
         this._dpadTimerId = null;
         this._dpadSessionId = 0;
         this._resetState();
-    }
-
-    /**
-     * Subscribes to activation controller events.
-     *
-     * @param {'state-changed'|'activate'|'modifier-changed'|'button-activate'|'dpad-activate'} eventName Event name.
-     * @param {Function} handler Callback function.
-     * @returns {() => void} Unsubscribe callback.
-     */
-    on(eventName, handler) {
-        let handlers = this._listeners.get(eventName);
-        if (!handlers) {
-            handlers = new Set();
-            this._listeners.set(eventName, handlers);
-        }
-        handlers.add(handler);
-        return () => {
-            handlers.delete(handler);
-        };
     }
 
     /**
@@ -214,6 +199,9 @@ export class ActivationController {
     }
 
     _handleModifierButton(modifier, isPressed) {
+        if (this._modifiers[modifier] === isPressed)
+            return true;
+
         this._modifiers[modifier] = isPressed;
         this._emit('modifier-changed', {
             modifier,
@@ -255,6 +243,9 @@ export class ActivationController {
 
     _handleFaceButton(name, isPressed) {
         if (isPressed) {
+            if (this._activeButtons.has(name))
+                return true;
+
             this._activeButtons.add(name);
             this._emit('button-activate', {
                 button: name,
@@ -265,8 +256,9 @@ export class ActivationController {
             return true;
         }
 
-        this._activeButtons.delete(name);
-        this._emit('state-changed', this.getState());
+        if (this._activeButtons.delete(name))
+            this._emit('state-changed', this.getState());
+
         return true;
     }
 
@@ -354,14 +346,5 @@ export class ActivationController {
         }
 
         return null;
-    }
-
-    _emit(eventName, payload) {
-        const handlers = this._listeners.get(eventName);
-        if (!handlers)
-            return;
-
-        for (const handler of [...handlers])
-            handler(payload);
     }
 }

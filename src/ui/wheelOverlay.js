@@ -1,4 +1,3 @@
-import Cairo from 'cairo';
 import Clutter from 'gi://Clutter';
 import GLib from 'gi://GLib';
 import Pango from 'gi://Pango';
@@ -6,9 +5,11 @@ import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
-import { NUM_SECTORS, clampStick, sectorArcAnglesRad } from '../core/geometry.js';
 import { DPAD_KEY_MAP } from '../core/activation.js';
-import { FACE_BUTTON_GLYPHS, FACE_BUTTON_ORDER, WHEEL_SECTIONS } from '../core/keymap.js';
+import { getButtonStyleSpec } from '../core/buttonStyles.js';
+import { formatCompositionWindow } from '../core/compositionBuffer.js';
+import { FACE_BUTTON_ORDER, WHEEL_SECTIONS } from '../core/keymap.js';
+import { DEFAULT_WHEEL_ALPHA, paintWheel } from './wheelRenderer.js';
 
 const WHEEL_SIZE_PX = 260;
 const BOTTOM_MARGIN_PX = 28;
@@ -20,97 +21,12 @@ const DPAD_KEY_TO_DIR = Object.freeze(
     )
 );
 
-const MODIFIER_PILLS = Object.freeze([
-    Object.freeze({ key: 'shift', label: 'LT Shift' }),
-    Object.freeze({ key: 'control', label: 'RT Ctrl' }),
-    Object.freeze({ key: 'alt', label: 'LB Alt' }),
-    Object.freeze({ key: 'super', label: 'RB Win' }),
-]);
-
 const MODIFIER_DISPLAY_ORDER = Object.freeze([
     Object.freeze({ key: 'control', label: 'Ctrl' }),
     Object.freeze({ key: 'alt', label: 'Alt' }),
     Object.freeze({ key: 'super', label: 'Win' }),
     Object.freeze({ key: 'shift', label: 'Shift' }),
 ]);
-
-const COLORS = Object.freeze({
-    wheelRingStroke: [1.0, 1.0, 1.0, 0.14],
-    wedgeIdle: [0.16, 0.19, 0.26, 0.85],
-    wedgeDimmed: [0.12, 0.14, 0.20, 0.70],
-    wedgePreview: [0.22, 0.44, 0.76, 0.55],
-    wedgeActive: [0.23, 0.51, 0.96, 0.82],
-    wedgeFlash: [0.13, 0.77, 0.42, 0.88],
-    wedgeStrokeIdle: [1.0, 1.0, 1.0, 0.12],
-    wedgeStrokeActive: [0.58, 0.79, 1.0, 0.95],
-    wedgeStrokeFlash: [0.53, 0.94, 0.67, 1.0],
-    hubFill: [0.07, 0.08, 0.12, 0.96],
-    hubStroke: [1.0, 1.0, 1.0, 0.16],
-    textIdle: [0.89, 0.92, 0.96, 0.90],
-    textDimmed: [0.64, 0.70, 0.78, 0.45],
-    textCorner: [0.76, 0.82, 0.90, 0.78],
-    textCornerActive: [0.96, 0.98, 1.0, 0.92],
-    textActive: [1.0, 1.0, 1.0, 1.0],
-    reticleActive: [0.38, 0.68, 1.0, 0.98],
-    reticleIdle: [0.82, 0.86, 0.92, 0.75],
-    reticleHalo: [0.05, 0.07, 0.10, 0.85],
-});
-
-function setSourceRgba(cr, rgba) {
-    cr.setSourceRGBA(rgba[0], rgba[1], rgba[2], rgba[3]);
-}
-
-function drawCenteredText(cr, text, x, y, fontSize, rgba, bold = true) {
-    cr.save();
-    cr.selectFontFace(
-        'Sans',
-        Cairo.FontSlant.NORMAL,
-        bold ? Cairo.FontWeight.BOLD : Cairo.FontWeight.NORMAL
-    );
-    cr.setFontSize(fontSize);
-    setSourceRgba(cr, rgba);
-
-    const ext = cr.textExtents(text);
-    const tx = x - (ext.xBearing + ext.width / 2);
-    const ty = y - (ext.yBearing + ext.height / 2);
-    cr.moveTo(tx, ty);
-    cr.showText(text);
-    cr.restore();
-}
-
-function drawWedge(cr, cx, cy, innerRadius, outerRadius, startRad, endRad, fillRgba, strokeRgba, strokeWidth) {
-    cr.newPath();
-    cr.arc(cx, cy, outerRadius, startRad, endRad);
-    cr.arcNegative(cx, cy, innerRadius, endRad, startRad);
-    cr.closePath();
-
-    setSourceRgba(cr, fillRgba);
-    cr.fillPreserve();
-
-    cr.setLineWidth(strokeWidth);
-    setSourceRgba(cr, strokeRgba);
-    cr.stroke();
-}
-
-function drawStickReticle(cr, cx, cy, maxRadius, stick) {
-    const clamped = clampStick(stick?.x ?? 0, stick?.y ?? 0);
-    const rx = cx + clamped.x * maxRadius;
-    const ry = cy + clamped.y * maxRadius;
-    const dotRadius = Math.max(4, maxRadius * 0.075);
-    const active = clamped.r >= 0.25;
-
-    cr.save();
-    cr.newPath();
-    cr.arc(rx, ry, dotRadius + 2.5, 0, Math.PI * 2);
-    setSourceRgba(cr, COLORS.reticleHalo);
-    cr.fill();
-
-    cr.newPath();
-    cr.arc(rx, ry, dotRadius, 0, Math.PI * 2);
-    setSourceRgba(cr, active ? COLORS.reticleActive : COLORS.reticleIdle);
-    cr.fill();
-    cr.restore();
-}
 
 function cloneDefaultState() {
     return {
@@ -140,17 +56,38 @@ export class WheelOverlay {
      */
     constructor(keymap) {
         this._keymap = keymap;
+        this._buttonStyle = getButtonStyleSpec(
+            this._keymap.getButtonStyle()
+        ).id;
         this._destroyed = false;
         this._unredirectDisabled = false;
         this._bgTransparency = 10;
-        this._wheelBgAlpha = 0.90;
+        this._wheelBgAlpha = DEFAULT_WHEEL_ALPHA;
+        this._showStatusMessages = false;
         this._showTypedOutput = true;
+        this._compositionMode = false;
+        this._compositionDisplay = { before: '', after: '' };
         this._uiFontSize = 12;
         this._typedOutputFontSize = 15;
         this._typedText = '';
+        this._headerBox = null;
         this._typedBox = null;
         this._typedLabel = null;
+        this._statusLabel = null;
+        this._previewLabel = null;
+        this._hintLabel = null;
         this._controlsDeck = null;
+        this._leftWheel = null;
+        this._rightWheel = null;
+        this._dpadLabels = null;
+        this._modPills = null;
+        this._faceButtons = null;
+        this._actorDestroyId = 0;
+        this._widthSignalId = 0;
+        this._heightSignalId = 0;
+        this._monitorsSignalId = 0;
+        this._leftRepaintId = 0;
+        this._rightRepaintId = 0;
         this._state = cloneDefaultState();
         this._connectionStatus = {
             connected: false,
@@ -171,10 +108,12 @@ export class WheelOverlay {
 
         this._buildUi();
         Main.uiGroup.add_child(this.actor);
+        this._actorDestroyId = this.actor.connect('destroy', () => this._onActorDestroy());
 
         const onSizeChanged = () => {
-            if (this.actor.visible)
-                this._updatePosition();
+            if (this._destroyed || !this.actor || !this.actor.visible)
+                return;
+            this._updatePosition();
         };
         this._widthSignalId = this.actor.connect('notify::width', onSizeChanged);
         this._heightSignalId = this.actor.connect('notify::height', onSizeChanged);
@@ -189,7 +128,7 @@ export class WheelOverlay {
      * Shows the overlay at the primary monitor bottom-center and raises it above siblings.
      */
     show() {
-        if (this._destroyed)
+        if (this._destroyed || !this.actor)
             return;
 
         this._disableUnredirect();
@@ -203,7 +142,7 @@ export class WheelOverlay {
      * Hides the overlay without stealing focus.
      */
     hide() {
-        if (this._destroyed)
+        if (this._destroyed || !this.actor)
             return;
 
         this._clearFlashTimeout();
@@ -220,7 +159,7 @@ export class WheelOverlay {
      * @returns {boolean} True if now visible.
      */
     toggle() {
-        if (this._destroyed)
+        if (this._destroyed || !this.actor)
             return false;
 
         if (this.isVisible())
@@ -237,7 +176,7 @@ export class WheelOverlay {
      * @returns {boolean} Visibility state.
      */
     isVisible() {
-        return !this._destroyed && this.actor.visible;
+        return !this._destroyed && Boolean(this.actor?.visible);
     }
 
     /**
@@ -256,7 +195,7 @@ export class WheelOverlay {
      * }} state Activation state snapshot.
      */
     updateState(state) {
-        if (this._destroyed || !state)
+        if (this._destroyed || !this.actor || !state)
             return;
 
         const modifiers = {
@@ -296,7 +235,7 @@ export class WheelOverlay {
      * }} status Connection status descriptor.
      */
     setConnectionStatus(status) {
-        if (this._destroyed || !status)
+        if (this._destroyed || !this.actor || !status)
             return;
 
         this._connectionStatus = {
@@ -309,17 +248,122 @@ export class WheelOverlay {
     }
 
     /**
+     * Switches controller glyphs, modifier pills, and toggle hint text between
+     * PlayStation and Xbox label styles.
+     *
+     * @param {string|null|undefined} style Button label style identifier (`'playstation'|'xbox'`).
+     */
+    setButtonStyle(style) {
+        if (this._destroyed || !this.actor)
+            return;
+
+        const spec = getButtonStyleSpec(style);
+        this._buttonStyle = spec.id;
+
+        for (const { key, label } of spec.modifierPills) {
+            const pill = this._modPills.get(key);
+            if (pill)
+                pill.text = label;
+        }
+
+        for (const [button, ui] of this._faceButtons) {
+            if (Object.hasOwn(spec.faceGlyphs, button))
+                ui.glyph.text = spec.faceGlyphs[button];
+        }
+
+        this._renderHint();
+
+        this._renderControls();
+        if (this.actor.visible)
+            this._updatePosition();
+    }
+
+    /**
+     * Enables or disables Grab & Replay composition display mode on the overlay.
+     *
+     * @param {boolean} active Whether composition mode is active.
+     */
+    setCompositionMode(active) {
+        if (this._destroyed || !this.actor)
+            return;
+
+        this._compositionMode = Boolean(active);
+        this._typedBox.visible = this._compositionMode || this._showTypedOutput;
+        if (!this._compositionMode)
+            this._compositionDisplay = { before: '', after: '' };
+
+        this._renderTypedDisplay();
+        this._renderHint();
+
+        if (this.actor.visible)
+            this._updatePosition();
+    }
+
+    /**
+     * Updates the Grab & Replay composition text and caret position.
+     *
+     * @param {{ before?: string, after?: string }|null|undefined} parts Text slices before and after the caret.
+     */
+    setCompositionDisplay(parts) {
+        if (this._destroyed || !this.actor)
+            return;
+
+        this._compositionDisplay = {
+            before: typeof parts?.before === 'string' ? parts.before : '',
+            after: typeof parts?.after === 'string' ? parts.after : '',
+        };
+
+        if (this._compositionMode)
+            this._renderTypedDisplay();
+    }
+
+    /**
+     * Enables or disables modal grab target reactivity on the overlay root actor
+     * so `FocusGrabController` can acquire or release a Shell modal grab without
+     * mutating actor properties externally.
+     *
+     * @param {boolean} enabled Whether the overlay should accept modal focus grabs.
+     */
+    setModalGrabTarget(enabled) {
+        if (this._destroyed || !this.actor)
+            return;
+
+        const active = Boolean(enabled);
+        this.actor.reactive = active;
+        this.actor.can_focus = active;
+    }
+
+    /**
+     * Shows or hides the overlay header containing connection and section/button status messages.
+     *
+     * @param {boolean} enabled Whether status messages should be visible.
+     */
+    setShowStatusMessages(enabled) {
+        if (this._destroyed || !this.actor)
+            return;
+
+        this._showStatusMessages = Boolean(enabled);
+        this._headerBox.visible = this._showStatusMessages;
+        if (this._showStatusMessages) {
+            this._renderStatus();
+            this._renderPreview();
+        }
+
+        if (this.actor.visible)
+            this._updatePosition();
+    }
+
+    /**
      * Shows or hides the Looking Glass typed-output preview bar.
      *
      * @param {boolean} enabled Whether the typed-output bar should be visible.
      */
     setShowTypedOutput(enabled) {
-        if (this._destroyed)
+        if (this._destroyed || !this.actor)
             return;
 
         this._showTypedOutput = Boolean(enabled);
-        if (this._typedBox)
-            this._typedBox.visible = this._showTypedOutput;
+        this._typedBox.visible = this._compositionMode || this._showTypedOutput;
 
         if (this.actor.visible)
             this._updatePosition();
@@ -331,13 +375,12 @@ export class WheelOverlay {
      * @param {string} text Current typed buffer contents.
      */
     setTypedText(text) {
-        if (this._destroyed)
+        if (this._destroyed || !this.actor)
             return;
 
-        const next = typeof text === 'string' ? text : '';
-        this._typedText = next;
-        if (this._typedLabel)
-            this._typedLabel.text = next.length > 0 ? `▸ ${next}_` : '▸ _';
+        this._typedText = typeof text === 'string' ? text : '';
+        if (!this._compositionMode)
+            this._renderTypedDisplay();
     }
 
     /**
@@ -346,7 +389,7 @@ export class WheelOverlay {
      * @param {number} px Base UI font size in pixels.
      */
     setUiFontSize(px) {
-        if (this._destroyed)
+        if (this._destroyed || !this.actor)
             return;
 
         const raw = typeof px === 'number' && Number.isFinite(px) ? px : 12;
@@ -365,15 +408,13 @@ export class WheelOverlay {
      * @param {number} px Font size in pixels.
      */
     setTypedOutputFontSize(px) {
-        if (this._destroyed)
+        if (this._destroyed || !this.actor)
             return;
 
         const raw = typeof px === 'number' && Number.isFinite(px) ? px : 15;
         const clamped = Math.max(10, Math.min(32, Math.round(raw)));
         this._typedOutputFontSize = clamped;
-
-        if (this._typedLabel)
-            this._typedLabel.style = `font-size: ${clamped}px;`;
+        this._typedLabel.style = `font-size: ${clamped}px;`;
 
         if (this.actor.visible)
             this._updatePosition();
@@ -385,7 +426,7 @@ export class WheelOverlay {
      * @param {number} percent Transparency percentage (`0..100`).
      */
     setTransparency(percent) {
-        if (this._destroyed)
+        if (this._destroyed || !this.actor)
             return;
 
         const raw = typeof percent === 'number' && Number.isFinite(percent) ? percent : 10;
@@ -400,16 +441,12 @@ export class WheelOverlay {
             `background-color: rgba(18, 20, 26, ${alpha.toFixed(2)}); ` +
             `border-color: rgba(255, 255, 255, ${(0.14 * alpha).toFixed(2)}); ` +
             `box-shadow: 0 14px 36px rgba(0, 0, 0, ${(0.55 * alpha).toFixed(2)});`;
-        if (this._typedBox) {
-            this._typedBox.style =
-                `background-color: rgba(34, 38, 48, ${typedAlpha.toFixed(2)}); ` +
-                `border-color: rgba(255, 255, 255, ${(0.14 * alpha).toFixed(2)});`;
-        }
-        if (this._controlsDeck) {
-            this._controlsDeck.style =
-                `background-color: rgba(12, 15, 22, ${controlsAlpha.toFixed(2)}); ` +
-                `border-color: rgba(255, 255, 255, ${(0.09 * alpha).toFixed(2)});`;
-        }
+        this._typedBox.style =
+            `background-color: rgba(34, 38, 48, ${typedAlpha.toFixed(2)}); ` +
+            `border-color: rgba(255, 255, 255, ${(0.14 * alpha).toFixed(2)});`;
+        this._controlsDeck.style =
+            `background-color: rgba(12, 15, 22, ${controlsAlpha.toFixed(2)}); ` +
+            `border-color: rgba(255, 255, 255, ${(0.09 * alpha).toFixed(2)});`;
         this._queueRepaint();
     }
 
@@ -443,7 +480,7 @@ export class WheelOverlay {
     }
 
     _startFlash(flashState) {
-        if (this._destroyed)
+        if (this._destroyed || !this.actor)
             return;
 
         this._clearFlashTimeout();
@@ -458,7 +495,7 @@ export class WheelOverlay {
             () => {
                 this._flashTimeoutId = 0;
                 this._flashState = null;
-                if (!this._destroyed) {
+                if (!this._destroyed && this.actor) {
                     this._renderPreview();
                     this._renderControls();
                     this._queueRepaint();
@@ -472,49 +509,83 @@ export class WheelOverlay {
      * Synchronously cleans up timers, signals, and actor hierarchy.
      */
     destroy() {
+        this._cleanupTeardownState(false);
+    }
+
+    /**
+     * Handles C-side `St.BoxLayout` actor disposal without touching disposed GObjects.
+     */
+    _onActorDestroy() {
+        this._cleanupTeardownState(true);
+    }
+
+    /**
+     * Idempotent teardown helper shared by `destroy()` and C-side `destroy` signal.
+     *
+     * @param {boolean} [fromActorDestroy=false] Whether invoked from `this.actor`'s `destroy` signal.
+     */
+    _cleanupTeardownState(fromActorDestroy = false) {
         if (this._destroyed)
             return;
 
         this._destroyed = true;
+        this._compositionMode = false;
+        this._compositionDisplay = { before: '', after: '' };
         this._clearFlashTimeout();
         this._flashState = null;
         this._restoreUnredirect();
 
-        if (this._leftRepaintId) {
-            this._leftWheel.disconnect(this._leftRepaintId);
-            this._leftRepaintId = 0;
-        }
-        if (this._rightRepaintId) {
-            this._rightWheel.disconnect(this._rightRepaintId);
-            this._rightRepaintId = 0;
-        }
-        if (this._widthSignalId) {
-            this.actor.disconnect(this._widthSignalId);
-            this._widthSignalId = 0;
-        }
-        if (this._heightSignalId) {
-            this.actor.disconnect(this._heightSignalId);
-            this._heightSignalId = 0;
-        }
         if (this._monitorsSignalId) {
             Main.layoutManager.disconnect(this._monitorsSignalId);
             this._monitorsSignalId = 0;
         }
 
-        const parent = this.actor.get_parent();
-        if (parent)
-            parent.remove_child(this.actor);
+        const actor = this.actor;
+        if (!fromActorDestroy) {
+            if (this._leftWheel && this._leftRepaintId)
+                this._leftWheel.disconnect(this._leftRepaintId);
+            if (this._rightWheel && this._rightRepaintId)
+                this._rightWheel.disconnect(this._rightRepaintId);
+            if (actor) {
+                if (this._actorDestroyId)
+                    actor.disconnect(this._actorDestroyId);
+                if (this._widthSignalId)
+                    actor.disconnect(this._widthSignalId);
+                if (this._heightSignalId)
+                    actor.disconnect(this._heightSignalId);
+            }
+        }
 
-        this._dpadLabels?.clear();
-        this._modPills?.clear();
-        this._faceButtons?.clear();
+        this._monitorsSignalId = 0;
+        this._actorDestroyId = 0;
+        this._widthSignalId = 0;
+        this._heightSignalId = 0;
+        this._leftRepaintId = 0;
+        this._rightRepaintId = 0;
+
+        this._dpadLabels.clear();
+        this._modPills.clear();
+        this._faceButtons.clear();
+        this._dpadLabels = null;
+        this._modPills = null;
+        this._faceButtons = null;
+
+        this._keymap = null;
+        this._headerBox = null;
         this._typedBox = null;
         this._typedLabel = null;
         this._statusLabel = null;
         this._previewLabel = null;
         this._hintLabel = null;
         this._controlsDeck = null;
-        this.actor.destroy();
+        this._leftWheel = null;
+        this._rightWheel = null;
+        this.actor = null;
+
+        if (!fromActorDestroy && actor) {
+            actor.get_parent()?.remove_child(actor);
+            actor.destroy();
+        }
     }
 
     _buildUi() {
@@ -522,9 +593,11 @@ export class WheelOverlay {
             orientation: Clutter.Orientation.HORIZONTAL,
             reactive: false,
             can_focus: false,
+            visible: this._showStatusMessages,
             style_class: 'osk-joy-header',
             x_expand: true,
         });
+        this._headerBox = header;
 
         this._statusLabel = new St.Label({
             text: '',
@@ -606,7 +679,7 @@ export class WheelOverlay {
         this.actor.add_child(this._controlsDeck);
 
         this._hintLabel = new St.Label({
-            text: 'Guide+✕: Toggle  •  L-Stick: Section  •  R-Stick: Symbol  •  LT/RT/LB/RB: Mods  •  D-Pad: Arrows',
+            text: '',
             reactive: false,
             can_focus: false,
             style_class: 'osk-joy-hint',
@@ -614,36 +687,32 @@ export class WheelOverlay {
         });
         this.actor.add_child(this._hintLabel);
 
+        this._renderTypedDisplay();
+        this._renderHint();
         this._applyUiFontSize();
         this.setTypedOutputFontSize(this._typedOutputFontSize);
     }
 
     _applyUiFontSize() {
+        if (this._destroyed || !this.actor)
+            return;
+
         const basePx = this._uiFontSize;
         const subPx = Math.max(9, Math.round(11 * (basePx / 12)));
         const baseStyle = `font-size: ${basePx}px;`;
         const subStyle = `font-size: ${subPx}px;`;
 
-        if (this._statusLabel)
-            this._statusLabel.style = baseStyle;
-        if (this._previewLabel)
-            this._previewLabel.style = baseStyle;
-        if (this._hintLabel)
-            this._hintLabel.style = subStyle;
+        this._statusLabel.style = baseStyle;
+        this._previewLabel.style = baseStyle;
+        this._hintLabel.style = subStyle;
 
-        if (this._dpadLabels) {
-            for (const label of this._dpadLabels.values())
-                label.style = subStyle;
-        }
-        if (this._modPills) {
-            for (const pill of this._modPills.values())
-                pill.style = subStyle;
-        }
-        if (this._faceButtons) {
-            for (const { glyph, label } of this._faceButtons.values()) {
-                glyph.style = subStyle;
-                label.style = subStyle;
-            }
+        for (const label of this._dpadLabels.values())
+            label.style = subStyle;
+        for (const pill of this._modPills.values())
+            pill.style = subStyle;
+        for (const { glyph, label } of this._faceButtons.values()) {
+            glyph.style = subStyle;
+            label.style = subStyle;
         }
     }
 
@@ -723,7 +792,8 @@ export class WheelOverlay {
         });
 
         this._modPills = new Map();
-        for (const { key, label } of MODIFIER_PILLS) {
+        const { modifierPills } = getButtonStyleSpec(this._buttonStyle);
+        for (const { key, label } of modifierPills) {
             const pill = new St.Label({
                 text: label,
                 reactive: false,
@@ -748,6 +818,7 @@ export class WheelOverlay {
         });
 
         this._faceButtons = new Map();
+        const { faceGlyphs } = getButtonStyleSpec(this._buttonStyle);
 
         const makeFaceButton = (button) => {
             const box = new St.BoxLayout({
@@ -759,7 +830,7 @@ export class WheelOverlay {
                 style_class: 'osk-joy-face-btn',
             });
             const glyph = new St.Label({
-                text: FACE_BUTTON_GLYPHS[button],
+                text: faceGlyphs[button],
                 reactive: false,
                 can_focus: false,
                 y_align: Clutter.ActorAlign.CENTER,
@@ -799,7 +870,17 @@ export class WheelOverlay {
     }
 
     _updatePosition() {
-        const workArea = Main.layoutManager.getWorkAreaForMonitor(Main.layoutManager.primaryIndex);
+        if (this._destroyed || !this.actor)
+            return;
+
+        const monitorIndex = Main.layoutManager.primaryIndex;
+        if (monitorIndex < 0)
+            return;
+
+        const workArea = Main.layoutManager.getWorkAreaForMonitor(monitorIndex);
+        if (!workArea)
+            return;
+
         const [, natWidth] = this.actor.get_preferred_width(-1);
         const [, natHeight] = this.actor.get_preferred_height(-1);
         const width = Math.max(this.actor.width, natWidth);
@@ -818,7 +899,42 @@ export class WheelOverlay {
             this.actor.set_position(x, y);
     }
 
+    _renderTypedDisplay() {
+        if (this._destroyed || !this.actor)
+            return;
+
+        if (this._compositionMode) {
+            const { before, after } = this._compositionDisplay;
+            this._typedLabel.clutter_text.set_ellipsize(
+                after.length > 0 ? Pango.EllipsizeMode.NONE : Pango.EllipsizeMode.START
+            );
+            this._typedLabel.text = `▸ ${formatCompositionWindow(before, after)}`;
+            return;
+        }
+
+        this._typedLabel.clutter_text.set_ellipsize(Pango.EllipsizeMode.START);
+        this._typedLabel.text = this._typedText.length > 0 ? `▸ ${this._typedText}_` : '▸ _';
+    }
+
+    _renderHint() {
+        if (this._destroyed || !this.actor)
+            return;
+
+        const spec = getButtonStyleSpec(this._buttonStyle);
+        if (this._compositionMode) {
+            const { x, b, a } = spec.faceGlyphs;
+            this._hintLabel.text =
+                `Grab & Replay · ${x} Send+Enter · ${b} Cancel · Guide+${a} Send`;
+            return;
+        }
+
+        this._hintLabel.text = spec.toggleHint;
+    }
+
     _renderStatus() {
+        if (this._destroyed || !this.actor)
+            return;
+
         const { connected, deviceName, available, errorReason } = this._connectionStatus;
 
         this._statusLabel.remove_style_class_name('osk-joy-status-connected');
@@ -856,9 +972,10 @@ export class WheelOverlay {
             return '';
 
         if (this._flashState.type === 'symbol') {
-            const emitted = this._keymap?.resolveSymbol(
+            const emitted = this._keymap.resolveSymbol(
                 this._flashState.layer1,
-                this._flashState.layer2
+                this._flashState.layer2,
+                this._state.modifiers
             );
             return emitted ? emitted.display : '';
         }
@@ -867,7 +984,10 @@ export class WheelOverlay {
     }
 
     _renderPreview() {
-        const { layer1, layer2Preview, armedLayer2 } = this._state;
+        if (this._destroyed || !this.actor)
+            return;
+
+        const { layer1, layer2Preview, armedLayer2, modifiers } = this._state;
         const activeLayer2 = armedLayer2 ?? layer2Preview;
         const modText = this._formatActiveModifiers();
 
@@ -896,12 +1016,15 @@ export class WheelOverlay {
             return;
         }
 
-        const entry = this._keymap?.resolveSymbol(layer1, activeLayer2);
+        const entry = this._keymap.resolveSymbol(layer1, activeLayer2, modifiers);
         const detail = entry ? `${sectionLabel} → ${entry.display}` : sectionLabel;
         this._previewLabel.text = modText ? `${modText} · ${detail}` : detail;
     }
 
     _renderControls() {
+        if (this._destroyed || !this.actor)
+            return;
+
         const { layer1, modifiers, activeButtons, activeDpad } = this._state;
         const flashedDpad =
             this._flashState?.type === 'action'
@@ -923,7 +1046,7 @@ export class WheelOverlay {
                 pill.remove_style_class_name('osk-joy-mod-active');
         }
 
-        const bindings = this._keymap?.getFaceButtonBindings(layer1) ?? [];
+        const bindings = this._keymap.getFaceButtonBindings(layer1, modifiers) ?? [];
         const bindingMap = new Map(bindings.map((b) => [b.button, b]));
         const flashedButton =
             this._flashState?.type === 'button' ? this._flashState.button : null;
@@ -952,7 +1075,7 @@ export class WheelOverlay {
     }
 
     _queueRepaint() {
-        if (this._destroyed)
+        if (this._destroyed || !this.actor)
             return;
 
         this._leftWheel.queue_repaint();
@@ -973,7 +1096,7 @@ export class WheelOverlay {
     _disableUnredirect() {
         if (this._unredirectDisabled)
             return;
-        global.compositor?.disable_unredirect?.();
+        global.compositor.disable_unredirect();
         this._unredirectDisabled = true;
     }
 
@@ -984,200 +1107,19 @@ export class WheelOverlay {
         if (!this._unredirectDisabled)
             return;
         this._unredirectDisabled = false;
-        global.compositor?.enable_unredirect?.();
+        global.compositor.enable_unredirect();
     }
 
     _paintWheel(area, side) {
-        if (this._destroyed)
+        if (this._destroyed || !this.actor || !area)
             return;
 
-        const [width, height] = area.get_surface_size();
-        const cr = area.get_context();
-
-        try {
-            const cx = width / 2;
-            const cy = height / 2;
-            const outerRadius = Math.min(width, height) * 0.44;
-            const innerRadius = outerRadius * 0.30;
-            const labelRadius = (innerRadius + outerRadius) * 0.54;
-
-            const ringAlpha = COLORS.wheelRingStroke[3] * Math.min(1, this._wheelBgAlpha / 0.90);
-            cr.newPath();
-            cr.arc(cx, cy, outerRadius + 4, 0, Math.PI * 2);
-            setSourceRgba(cr, [0.09, 0.11, 0.15, this._wheelBgAlpha]);
-            cr.fillPreserve();
-            cr.setLineWidth(1.5);
-            setSourceRgba(cr, [
-                COLORS.wheelRingStroke[0],
-                COLORS.wheelRingStroke[1],
-                COLORS.wheelRingStroke[2],
-                ringAlpha,
-            ]);
-            cr.stroke();
-
-            if (side === 'left')
-                this._paintLeftSectors(cr, cx, cy, innerRadius, outerRadius, labelRadius);
-            else
-                this._paintRightSectors(cr, cx, cy, innerRadius, outerRadius, labelRadius);
-
-            cr.newPath();
-            cr.arc(cx, cy, innerRadius - 2, 0, Math.PI * 2);
-            setSourceRgba(cr, COLORS.hubFill);
-            cr.fillPreserve();
-            cr.setLineWidth(1.2);
-            setSourceRgba(cr, COLORS.hubStroke);
-            cr.stroke();
-
-            const hubText = side === 'left' ? 'L1' : 'L2';
-            const scale = this._uiFontSize / 12;
-            drawCenteredText(
-                cr,
-                hubText,
-                cx,
-                cy,
-                Math.max(10, outerRadius * 0.13) * scale,
-                COLORS.textDimmed,
-                true
-            );
-
-            const stick = side === 'left' ? this._state.leftStick : this._state.rightStick;
-            drawStickReticle(cr, cx, cy, outerRadius * 0.90, stick);
-        } finally {
-            cr.$dispose();
-        }
-    }
-
-    _paintLeftSectors(cr, cx, cy, innerRadius, outerRadius, labelRadius) {
-        const scale = this._uiFontSize / 12;
-        const fontSize = Math.max(11, outerRadius * 0.145) * scale;
-
-        for (let i = 0; i < NUM_SECTORS; i++) {
-            const { startRad, endRad, centerRad } = sectorArcAnglesRad(i);
-            const active = this._state.layer1 === i;
-
-            drawWedge(
-                cr,
-                cx,
-                cy,
-                innerRadius,
-                outerRadius,
-                startRad,
-                endRad,
-                active ? COLORS.wedgeActive : COLORS.wedgeIdle,
-                active ? COLORS.wedgeStrokeActive : COLORS.wedgeStrokeIdle,
-                active ? 2.2 : 1.2
-            );
-
-            const lx = cx + Math.cos(centerRad) * labelRadius;
-            const ly = cy + Math.sin(centerRad) * labelRadius;
-            const label = WHEEL_SECTIONS[i]?.label ?? '';
-            drawCenteredText(
-                cr,
-                label,
-                lx,
-                ly,
-                fontSize,
-                active ? COLORS.textActive : COLORS.textIdle,
-                true
-            );
-        }
-    }
-
-    _paintRightSectors(cr, cx, cy, innerRadius, outerRadius, labelRadius) {
-        const { layer1, layer2Preview, armedLayer2 } = this._state;
-        const symbols = layer1 !== null ? this._keymap?.getLayer2Symbols(layer1) : null;
-        const activeLayer2 = armedLayer2 ?? layer2Preview;
-        const scale = this._uiFontSize / 12;
-        const symbolFontSize = Math.max(14, outerRadius * 0.21) * scale;
-        const splitMainFontSize = Math.max(14, outerRadius * 0.215) * scale;
-        const cornerFontSize = Math.max(10, outerRadius * 0.115) * scale;
-        const placeholderFontSize = Math.max(16, outerRadius * 0.22) * scale;
-        const splitMainRadius = innerRadius + (outerRadius - innerRadius) * 0.44;
-        const cornerRadius = innerRadius + (outerRadius - innerRadius) * 0.78;
-
-        for (let i = 0; i < NUM_SECTORS; i++) {
-            const { startRad, endRad, centerRad } = sectorArcAnglesRad(i);
-            const isFlashing =
-                this._flashState?.type === 'symbol' &&
-                this._flashState.layer2 === i &&
-                (layer1 === null || layer1 === this._flashState.layer1);
-            const isArmed = symbols !== null && armedLayer2 === i;
-            const isPreview = symbols !== null && !isArmed && layer2Preview === i;
-
-            let fillRgba = symbols ? COLORS.wedgeIdle : COLORS.wedgeDimmed;
-            let strokeRgba = COLORS.wedgeStrokeIdle;
-            let strokeWidth = 1.2;
-
-            if (isFlashing) {
-                fillRgba = COLORS.wedgeFlash;
-                strokeRgba = COLORS.wedgeStrokeFlash;
-                strokeWidth = 2.4;
-            } else if (isArmed) {
-                fillRgba = COLORS.wedgeActive;
-                strokeRgba = COLORS.wedgeStrokeActive;
-                strokeWidth = 2.2;
-            } else if (isPreview) {
-                fillRgba = COLORS.wedgePreview;
-                strokeRgba = COLORS.wedgeStrokeActive;
-                strokeWidth = 1.8;
-            }
-
-            drawWedge(
-                cr,
-                cx,
-                cy,
-                innerRadius,
-                outerRadius,
-                startRad,
-                endRad,
-                fillRgba,
-                strokeRgba,
-                strokeWidth
-            );
-
-            if (!symbols) {
-                const lx = cx + Math.cos(centerRad) * labelRadius;
-                const ly = cy + Math.sin(centerRad) * labelRadius;
-                drawCenteredText(
-                    cr,
-                    '·',
-                    lx,
-                    ly,
-                    placeholderFontSize,
-                    COLORS.textDimmed,
-                    true
-                );
-                continue;
-            }
-
-            const entry = symbols[i];
-            const display = entry?.display ?? '';
-            const cornerDisplay = entry?.cornerDisplay ?? null;
-            const highlighted = isFlashing || isArmed || activeLayer2 === i;
-            const textColor = highlighted ? COLORS.textActive : COLORS.textIdle;
-
-            if (cornerDisplay !== null) {
-                const mx = cx + Math.cos(centerRad) * splitMainRadius;
-                const my = cy + Math.sin(centerRad) * splitMainRadius;
-                drawCenteredText(cr, display, mx, my, splitMainFontSize, textColor, true);
-
-                const cornerAngle = centerRad + 0.30;
-                const kx = cx + Math.cos(cornerAngle) * cornerRadius;
-                const ky = cy + Math.sin(cornerAngle) * cornerRadius;
-                drawCenteredText(
-                    cr,
-                    cornerDisplay,
-                    kx,
-                    ky,
-                    cornerFontSize,
-                    highlighted ? COLORS.textCornerActive : COLORS.textCorner,
-                    false
-                );
-            } else {
-                const lx = cx + Math.cos(centerRad) * labelRadius;
-                const ly = cy + Math.sin(centerRad) * labelRadius;
-                drawCenteredText(cr, display, lx, ly, symbolFontSize, textColor, true);
-            }
-        }
+        paintWheel(area, side, {
+            state: this._state,
+            flashState: this._flashState,
+            keymap: this._keymap,
+            wheelBgAlpha: this._wheelBgAlpha,
+            uiFontSize: this._uiFontSize,
+        });
     }
 }
