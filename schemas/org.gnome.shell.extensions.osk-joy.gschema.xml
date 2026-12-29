@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.gnome.shell.extensions.osk-joy" path="/org/gnome/shell/extensions/osk-joy/">
+    <key name="desktop-keys-enabled" type="b">
+      <default>true</default>
+      <summary>Enable Global Keys actions</summary>
+      <description>Map face buttons, L1, R2, D-pad, and right stick scroll when the keyboard overlay is hidden.</description>
+    </key>
+    <key name="disable-desktop-keys-on-steam" type="b">
+      <default>true</default>
+      <summary>Disable Global Keys actions when Steam is running</summary>
+      <description>Pause global desktop controller actions automatically while Steam is active.</description>
+    </key>
+    <key name="background-transparency" type="i">
+      <range min="0" max="100"/>
+      <default>10</default>
+      <summary>Background transparency</summary>
+      <description>Transparency percentage (0-100) of the keyboard overlay and wheel backdrop.</description>
+    </key>
+    <key name="show-typed-output" type="b">
+      <default>true</default>
+      <summary>Show typed output preview</summary>
+      <description>Display a floating preview bar showing recently typed characters while the keyboard overlay is open.</description>
+    </key>
+    <key name="ui-font-size" type="i">
+      <range min="10" max="22"/>
+      <default>12</default>
+      <summary>UI font size</summary>
+      <description>Base font size in points (10-22) for wheel labels, face button hints, and status text.</description>
+    </key>
+    <key name="typed-output-font-size" type="i">
+      <range min="10" max="32"/>
+      <default>15</default>
+      <summary>Typed output font size</summary>
+      <description>Font size in points (10-32) for the floating typed output preview bar.</description>
+    </key>
+    <key name="global-button-bindings" type="a{ss}">
+      <default>{'a': 'space', 'b': 'Escape', 'x': 'Return', 'y': 'BackSpace', 'l1': '&lt;Super&gt;d', 'r1': '', 'l2': '', 'r2': 'F5'}</default>
+      <summary>Global button bindings</summary>
+      <description>GTK accelerator strings mapped to controller buttons (a, b, x, y, l1, r1, l2, r2) when Global Keys mode is active.</description>
+    </key>
+  </schema>
+</schemalist>

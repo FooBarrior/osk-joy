@@ -15,11 +15,74 @@ export const NAMED_KEYVALS = Object.freeze({
     Escape: Clutter.KEY_Escape,
     Tab: Clutter.KEY_Tab,
     Delete: Clutter.KEY_Delete,
+    Print: Clutter.KEY_Print,
     Left: Clutter.KEY_Left,
     Up: Clutter.KEY_Up,
     Down: Clutter.KEY_Down,
     Right: Clutter.KEY_Right,
+    F5: Clutter.KEY_F5,
+    d: Clutter.KEY_d,
+    Super_L: Clutter.KEY_Super_L,
+    Control_L: Clutter.KEY_Control_L,
+    Shift_L: Clutter.KEY_Shift_L,
+    Alt_L: Clutter.KEY_Alt_L,
+    Meta_L: Clutter.KEY_Meta_L,
+    Hyper_L: Clutter.KEY_Hyper_L,
 });
+
+function toValidClutterKeyval(value) {
+    return typeof value === 'number' && Number.isFinite(value) && value > 0
+        ? value
+        : 0;
+}
+
+function unicodeCodePointToKeyval(codePoint) {
+    if (!Number.isFinite(codePoint) || codePoint <= 0 || codePoint > 0x10FFFF)
+        return 0;
+    if (codePoint >= 0xD800 && codePoint <= 0xDFFF)
+        return 0;
+
+    return toValidClutterKeyval(Clutter.unicode_to_keysym(codePoint));
+}
+
+/**
+ * Resolves a key name or accelerator key token to a Clutter/X11 keyval without Gdk.
+ *
+ * @param {string} keyToken Key name, `XF86*` symbol, `0x...` keysym, `U+XXXX`, or single character.
+ * @returns {number} Non-zero Clutter/X11 keyval, or `0` if unresolved.
+ */
+export function resolveClutterKeyval(keyToken) {
+    if (typeof keyToken !== 'string' || keyToken.length === 0)
+        return 0;
+
+    if (Object.hasOwn(NAMED_KEYVALS, keyToken))
+        return NAMED_KEYVALS[keyToken];
+
+    const directKey = toValidClutterKeyval(Clutter[`KEY_${keyToken}`]);
+    if (directKey > 0)
+        return directKey;
+
+    if (keyToken.startsWith('XF86') && keyToken.length > 4) {
+        const xf86Key = toValidClutterKeyval(Clutter[`KEY_${keyToken.slice(4)}`]);
+        if (xf86Key > 0)
+            return xf86Key;
+    }
+
+    const hexMatch = /^0x([0-9a-f]+)$/i.exec(keyToken);
+    if (hexMatch) {
+        const parsed = Number.parseInt(hexMatch[1], 16);
+        return Number.isFinite(parsed) && parsed > 0 && parsed <= 0xFFFFFFFF ? parsed : 0;
+    }
+
+    const unicodeMatch = /^U\+([0-9a-f]+)$/i.exec(keyToken);
+    if (unicodeMatch)
+        return unicodeCodePointToKeyval(Number.parseInt(unicodeMatch[1], 16));
+
+    if ([...keyToken].length === 1)
+        return unicodeCodePointToKeyval(keyToken.codePointAt(0));
+
+    return 0;
+}
 
 /** @type {Readonly<Record<'shift'|'control'|'alt'|'super', number>>} */
 export const MODIFIER_KEYVALS = Object.freeze({
@@ -81,11 +144,52 @@ export class KeyboardEmitter {
     }
 
     /**
+     * Presses and holds a named key from `NAMED_KEYVALS`.
+     *
+     * @param {string} _keyName Named key identifier.
+     */
+    keyDown(_keyName) {
+        throw new Error('Not implemented');
+    }
+
+    /**
+     * Releases a previously held named key from `NAMED_KEYVALS`.
+     *
+     * @param {string} _keyName Named key identifier.
+     */
+    keyUp(_keyName) {
+        throw new Error('Not implemented');
+    }
+
+    /**
+     * Releases all currently held named keys.
+     */
+    releaseAllKeys() {
+        throw new Error('Not implemented');
+    }
+
+    /**
      * Releases resources and prevents further key emission.
      */
     destroy() {
         throw new Error('Not implemented');
     }
+}
+
+function ensureClutterVirtualDevice(emitter, deviceType) {
+    if (emitter._destroyed)
+        return null;
+
+    if (!emitter._virtualDevice) {
+        if (emitter._createVirtualDevice) {
+            emitter._virtualDevice = emitter._createVirtualDevice(deviceType);
+        } else {
+            const seat = global.stage.context.get_backend().get_default_seat();
+            emitter._virtualDevice = seat.create_virtual_device(deviceType);
+        }
+    }
+
+    return emitter._virtualDevice;
 }
 
 /**
@@ -101,6 +205,7 @@ export class ClutterKeyboardEmitter extends KeyboardEmitter {
         this._virtualDevice = null;
         this._destroyed = false;
         this._heldModifiers = new Set();
+        this._heldNamedKeys = [];
     }
 
     /**
@@ -188,23 +293,103 @@ export class ClutterKeyboardEmitter extends KeyboardEmitter {
     }
 
     /**
-     * Emits a named key press and release from `NAMED_KEYVALS`.
+     * Resolves a key token or named key identifier to a Clutter/X11 keyval.
+     *
+     * @param {string} keyToken Key name, `XF86*` symbol, `0x...`, `U+XXXX`, or single character.
+     * @returns {number} Non-zero keyval, or `0` if unresolved.
+     */
+    resolveKeyval(keyToken) {
+        return resolveClutterKeyval(keyToken);
+    }
+
+    /**
+     * Emits a named key or accelerator key token press and release.
      *
      * @override
-     * @param {string} keyName Named key identifier.
+     * @param {string} keyName Named key or accelerator key token.
      * @param {{ exactUnshifted?: boolean }} [options] Emission options.
      */
     emitNamedKey(keyName, options = {}) {
-        if (this._destroyed || typeof keyName !== 'string' || keyName.length === 0)
+        if (this._destroyed)
             return;
 
-        const keyval = Object.hasOwn(NAMED_KEYVALS, keyName)
-            ? NAMED_KEYVALS[keyName]
-            : undefined;
+        const keyval = this.resolveKeyval(keyName);
         if (!keyval)
             return;
 
         this.emitKeyval(keyval, options);
+    }
+
+    /**
+     * Presses and holds a named key or accelerator key token, skipping duplicates.
+     *
+     * @override
+     * @param {string} keyName Named key or accelerator key token.
+     */
+    keyDown(keyName) {
+        if (this._destroyed)
+            return;
+
+        const keyval = this.resolveKeyval(keyName);
+        if (!keyval || this._heldNamedKeys.includes(keyName))
+            return;
+
+        const device = this._ensureVirtualDevice();
+        if (!device)
+            return;
+
+        this._heldNamedKeys.push(keyName);
+        device.notify_keyval(GLib.get_monotonic_time(), keyval, Clutter.KeyState.PRESSED);
+    }
+
+    /**
+     * Releases a previously held named key or accelerator key token.
+     *
+     * @override
+     * @param {string} keyName Named key or accelerator key token.
+     */
+    keyUp(keyName) {
+        if (this._destroyed)
+            return;
+
+        const keyval = this.resolveKeyval(keyName);
+        if (!keyval)
+            return;
+
+        const idx = this._heldNamedKeys.lastIndexOf(keyName);
+        if (idx === -1)
+            return;
+
+        this._heldNamedKeys.splice(idx, 1);
+        const device = this._virtualDevice;
+        if (!device)
+            return;
+
+        device.notify_keyval(GLib.get_monotonic_time(), keyval, Clutter.KeyState.RELEASED);
+    }
+
+    /**
+     * Releases every currently held named key in reverse press order.
+     *
+     * @override
+     */
+    releaseAllKeys() {
+        if (this._destroyed || this._heldNamedKeys.length === 0)
+            return;
+
+        const held = [...this._heldNamedKeys];
+        this._heldNamedKeys.length = 0;
+
+        const device = this._virtualDevice;
+        if (!device)
+            return;
+
+        const timeUs = GLib.get_monotonic_time();
+        for (let i = held.length - 1; i >= 0; i--) {
+            const keyval = this.resolveKeyval(held[i]);
+            if (keyval)
+                device.notify_keyval(timeUs, keyval, Clutter.KeyState.RELEASED);
+        }
     }
 
     /**
@@ -238,8 +423,8 @@ export class ClutterKeyboardEmitter extends KeyboardEmitter {
     }
 
     /**
-     * Releases any held modifiers, disposes the underlying Clutter virtual device,
-     * and blocks further output.
+     * Releases any held keys and modifiers, disposes the underlying Clutter
+     * virtual device, and blocks further output.
      *
      * @override
      */
@@ -247,6 +432,7 @@ export class ClutterKeyboardEmitter extends KeyboardEmitter {
         if (this._destroyed)
             return;
 
+        this.releaseAllKeys();
         this.releaseAllModifiers();
         this._destroyed = true;
         if (!this._virtualDevice)
@@ -257,20 +443,87 @@ export class ClutterKeyboardEmitter extends KeyboardEmitter {
     }
 
     _ensureVirtualDevice() {
+        return ensureClutterVirtualDevice(this, Clutter.InputDeviceType.KEYBOARD_DEVICE);
+    }
+}
+
+/**
+ * Abstract base class for pointer output emitters.
+ */
+export class PointerEmitter {
+    /**
+     * Emits a discrete vertical scroll wheel step.
+     *
+     * @param {'up'|'down'} _direction Scroll direction.
+     */
+    scrollVertical(_direction) {
+        throw new Error('Not implemented');
+    }
+
+    /**
+     * Releases resources and prevents further pointer emission.
+     */
+    destroy() {
+        throw new Error('Not implemented');
+    }
+}
+
+/**
+ * Pointer emitter backed by a GNOME Shell Clutter virtual pointer device.
+ */
+export class ClutterPointerEmitter extends PointerEmitter {
+    /**
+     * @param {{ createVirtualDevice?: () => any }} [options] Optional dependency override for testing.
+     */
+    constructor(options = {}) {
+        super();
+        this._createVirtualDevice = options.createVirtualDevice ?? null;
+        this._virtualDevice = null;
+        this._destroyed = false;
+    }
+
+    /**
+     * Emits a discrete vertical scroll step via the virtual pointer device.
+     *
+     * @override
+     * @param {'up'|'down'} direction Scroll direction.
+     */
+    scrollVertical(direction) {
+        if (this._destroyed || (direction !== 'up' && direction !== 'down'))
+            return;
+
+        const device = this._ensureVirtualDevice();
+        if (!device)
+            return;
+
+        const scrollDirection = direction === 'up'
+            ? Clutter.ScrollDirection.UP
+            : Clutter.ScrollDirection.DOWN;
+        device.notify_discrete_scroll(
+            GLib.get_monotonic_time(),
+            scrollDirection,
+            Clutter.ScrollSource.WHEEL
+        );
+    }
+
+    /**
+     * Disposes the underlying Clutter virtual pointer device and blocks further output.
+     *
+     * @override
+     */
+    destroy() {
         if (this._destroyed)
-            return null;
+            return;
 
-        if (!this._virtualDevice) {
-            if (this._createVirtualDevice) {
-                this._virtualDevice = this._createVirtualDevice();
-            } else {
-                const seat = global.stage.context.get_backend().get_default_seat();
-                this._virtualDevice = seat.create_virtual_device(
-                    Clutter.InputDeviceType.KEYBOARD_DEVICE
-                );
-            }
-        }
+        this._destroyed = true;
+        if (!this._virtualDevice)
+            return;
 
-        return this._virtualDevice;
+        this._virtualDevice.run_dispose();
+        this._virtualDevice = null;
+    }
+
+    _ensureVirtualDevice() {
+        return ensureClutterVirtualDevice(this, Clutter.InputDeviceType.POINTER_DEVICE);
     }
 }

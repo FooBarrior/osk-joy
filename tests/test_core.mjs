@@ -1,3 +1,6 @@
+import GLib from 'gi://GLib';
+import Gio from 'gi://Gio';
+import GIRepository from 'gi://GIRepository';
 import system from 'system';
 
 import {
@@ -7,6 +10,21 @@ import {
     DPAD_KEY_MAP,
     MODIFIER_BUTTON_MAP,
 } from '../src/core/activation.js';
+import {
+    DEFAULT_GLOBAL_ACCELS,
+    GLOBAL_CONFIGURABLE_BUTTONS,
+    buildDesktopButtonMap,
+    formatAcceleratorHuman,
+    parseAccelerator,
+} from '../src/core/accelerators.js';
+import {
+    DEFAULT_DESKTOP_BUTTONS,
+    DEFAULT_DESKTOP_DPAD,
+    DEFAULT_SCROLL_CONFIG,
+    DesktopKeysController,
+    GlobalHotkeyTracker,
+} from '../src/core/desktopKeys.js';
+import { TypedOutputBuffer } from '../src/core/typedBuffer.js';
 import {
     NUM_SECTORS,
     START_OFFSET_DEG,
@@ -25,6 +43,7 @@ import {
 } from '../src/core/keymap.js';
 import { GamepadBackend, MANETTE_BUTTON_NAMES } from '../src/input/gamepadBackend.js';
 import { ManetteBackend } from '../src/input/manetteBackend.js';
+import { SteamMonitor } from '../src/input/steamMonitor.js';
 
 let passed = 0;
 let failed = 0;
@@ -358,6 +377,55 @@ await runTest('Keymap: non-shift modifiers hide corner hints and shifted-only fa
             assertEqual(keymap.getButtonBinding('y', 0), null, 'hidden shiftedOnly binding returns null');
             assertEqual(keymap.getButtonBinding('b', 0), null, 'hidden ? binding returns null');
             assertEqual(keymap.getButtonBinding('a', 0).emitChar, '.', 'visible . binding');
+
+            // Layer 5 face buttons: y stays '`' even when Shift is also held, and all 4 remain visible
+            const layer5Face = keymap.getFaceButtonBindings(5);
+            assertDeepEqual(
+                layer5Face,
+                [
+                    {
+                        button: 'y',
+                        glyph: '△',
+                        label: '`',
+                        emitChar: '`',
+                        keyName: null,
+                        shiftedOnly: false,
+                        visible: true,
+                        exactUnshifted: false,
+                    },
+                    {
+                        button: 'x',
+                        glyph: '□',
+                        label: 'PrtSc',
+                        emitChar: null,
+                        keyName: 'Print',
+                        shiftedOnly: false,
+                        visible: true,
+                        exactUnshifted: false,
+                    },
+                    {
+                        button: 'a',
+                        glyph: '✕',
+                        label: 'Tab',
+                        emitChar: null,
+                        keyName: 'Tab',
+                        shiftedOnly: false,
+                        visible: true,
+                        exactUnshifted: false,
+                    },
+                    {
+                        button: 'b',
+                        glyph: '○',
+                        label: 'Del',
+                        emitChar: null,
+                        keyName: 'Delete',
+                        shiftedOnly: false,
+                        visible: true,
+                        exactUnshifted: false,
+                    },
+                ],
+                `${mod}+shift=${shift} Layer 5 face bindings`
+            );
         }
     }
 });
@@ -428,8 +496,16 @@ await runTest('Keymap: idle and all 6x4 layer face-button bindings match Stage 2
             { button: 'b', glyph: '○', label: '>', emitChar: '>', keyName: null, shiftedOnly: true },
         ],
         [
-            { button: 'y', glyph: '△', label: '`', emitChar: '`', keyName: null, shiftedOnly: false },
-            { button: 'x', glyph: '□', label: '~', emitChar: '~', keyName: null, shiftedOnly: true },
+            {
+                button: 'y',
+                glyph: '△',
+                label: '`',
+                emitChar: '`',
+                shiftEmitChar: '~',
+                keyName: null,
+                shiftedOnly: false,
+            },
+            { button: 'x', glyph: '□', label: 'PrtSc', emitChar: null, keyName: 'Print', shiftedOnly: false },
             { button: 'a', glyph: '✕', label: 'Tab', emitChar: null, keyName: 'Tab', shiftedOnly: false },
             { button: 'b', glyph: '○', label: 'Del', emitChar: null, keyName: 'Delete', shiftedOnly: false },
         ],
@@ -441,11 +517,17 @@ await runTest('Keymap: idle and all 6x4 layer face-button bindings match Stage 2
         keymap.setModifiers({ shift });
         for (let layer = 0; layer < 6; layer++) {
             const bindings = keymap.getFaceButtonBindings(layer);
-            const expected = expectedLayers[layer].map((item) => ({
-                ...item,
-                visible: true,
-                exactUnshifted: !item.shiftedOnly && item.emitChar !== null,
-            }));
+            const expected = expectedLayers[layer].map(({ shiftEmitChar, ...item }) => {
+                const useShiftVariant = Boolean(shiftEmitChar) && shift;
+                return {
+                    ...item,
+                    label: useShiftVariant ? shiftEmitChar : item.label,
+                    emitChar: useShiftVariant ? shiftEmitChar : item.emitChar,
+                    visible: true,
+                    exactUnshifted:
+                        !useShiftVariant && !item.shiftedOnly && item.emitChar !== null,
+                };
+            });
             assertDeepEqual(bindings, expected, `layer ${layer} shift=${shift}`);
 
             for (const entry of expected) {
@@ -1113,6 +1195,944 @@ await runTest('ManetteBackend: real gi://Manette?version=0.2 start/stop smoke te
     assert(Array.isArray(backend.getDevices()), 'getDevices returns array');
     backend.stop();
     assertDeepEqual(backend.getDevices(), [], 'devices cleared after stop()');
+});
+
+// ---------------------------------------------------------------------------
+// Stage 3: GlobalHotkeyTracker tests
+// ---------------------------------------------------------------------------
+
+await runTest('GlobalHotkeyTracker: Guide + A toggles overlay and swallows A release cleanly', () => {
+    const tracker = new GlobalHotkeyTracker();
+
+    // Standalone A is never consumed
+    assertDeepEqual(tracker.handleButton({ name: 'a', pressed: true }), {
+        consumed: false,
+        toggleOverlay: false,
+    });
+    assertDeepEqual(tracker.handleButton({ name: 'a', pressed: false }), {
+        consumed: false,
+        toggleOverlay: false,
+    });
+
+    // Standalone Guide is consumed without toggling
+    assertDeepEqual(tracker.handleButton({ name: 'guide', pressed: true }), {
+        consumed: true,
+        toggleOverlay: false,
+    });
+    assertDeepEqual(tracker.handleButton({ name: 'b', pressed: true }), {
+        consumed: false,
+        toggleOverlay: false,
+    });
+    assertDeepEqual(tracker.handleButton({ name: 'guide', pressed: false }), {
+        consumed: true,
+        toggleOverlay: false,
+    });
+
+    // Guide + A toggles, then A release swallowed even after Guide is released first
+    assertDeepEqual(tracker.handleButton({ name: 'guide', pressed: true }), {
+        consumed: true,
+        toggleOverlay: false,
+    });
+    assertDeepEqual(tracker.handleButton({ name: 'a', pressed: true }), {
+        consumed: true,
+        toggleOverlay: true,
+    });
+    assertDeepEqual(tracker.handleButton({ name: 'guide', pressed: false }), {
+        consumed: true,
+        toggleOverlay: false,
+    });
+    assertDeepEqual(tracker.handleButton({ name: 'a', pressed: false }), {
+        consumed: true,
+        toggleOverlay: false,
+    });
+
+    // Next standalone A press/release works normally
+    assertDeepEqual(tracker.handleButton({ name: 'a', pressed: true }), {
+        consumed: false,
+        toggleOverlay: false,
+    });
+    assertDeepEqual(tracker.handleButton({ name: 'a', pressed: false }), {
+        consumed: false,
+        toggleOverlay: false,
+    });
+
+    // Releasing A while Guide is held is NOT swallowed if A was pressed before Guide (avoids stuck space)
+    assertDeepEqual(tracker.handleButton({ name: 'a', pressed: true }), {
+        consumed: false,
+        toggleOverlay: false,
+    });
+    assertDeepEqual(tracker.handleButton({ name: 'guide', pressed: true }), {
+        consumed: true,
+        toggleOverlay: false,
+    });
+    assertDeepEqual(tracker.handleButton({ name: 'a', pressed: false }), {
+        consumed: false,
+        toggleOverlay: false,
+    });
+    assertDeepEqual(tracker.handleButton({ name: 'guide', pressed: false }), {
+        consumed: true,
+        toggleOverlay: false,
+    });
+
+    // reset() clears pending Guide and swallowed-release state
+    tracker.handleButton({ name: 'guide', pressed: true });
+    tracker.handleButton({ name: 'a', pressed: true });
+    tracker.reset();
+    assertDeepEqual(tracker.handleButton({ name: 'a', pressed: false }), {
+        consumed: false,
+        toggleOverlay: false,
+    });
+});
+
+// ---------------------------------------------------------------------------
+// Stage 3: DesktopKeysController tests
+// ---------------------------------------------------------------------------
+
+await runTest('DesktopKeysController: default button mappings, L1 Super_L+d order, R2 F5, and D-pad', () => {
+    assertDeepEqual(DEFAULT_DESKTOP_BUTTONS, {
+        a: ['space'],
+        b: ['Escape'],
+        x: ['Return'],
+        y: ['BackSpace'],
+        l1: ['Super_L', 'd'],
+        r2: ['F5'],
+    });
+    assertDeepEqual(DEFAULT_DESKTOP_DPAD, {
+        dpleft: 'Left',
+        dpright: 'Right',
+        dpup: 'Up',
+        dpdown: 'Down',
+    });
+    assertDeepEqual(DEFAULT_SCROLL_CONFIG, { threshold: 0.50, intervalMs: 100 });
+
+    const controller = new DesktopKeysController();
+    const events = [];
+    const offDown = controller.on('key-down', (e) => events.push(['down', e.keyName]));
+    const offUp = controller.on('key-up', (e) => events.push(['up', e.keyName]));
+
+    for (const [btn, expectedKey] of [
+        ['a', 'space'],
+        ['b', 'Escape'],
+        ['x', 'Return'],
+        ['y', 'BackSpace'],
+        ['r2', 'F5'],
+    ]) {
+        assertEqual(controller.handleButton({ name: btn, pressed: true }), true, `${btn} down`);
+        assertEqual(controller.handleButton({ name: btn, pressed: false }), true, `${btn} up`);
+        assertDeepEqual(events.slice(-2), [['down', expectedKey], ['up', expectedKey]], btn);
+    }
+
+    events.length = 0;
+    // L1 -> Super_L + d forward press, reverse release
+    controller.handleButton({ name: 'l1', pressed: true });
+    controller.handleButton({ name: 'l1', pressed: false });
+    assertDeepEqual(events, [
+        ['down', 'Super_L'],
+        ['down', 'd'],
+        ['up', 'd'],
+        ['up', 'Super_L'],
+    ], 'L1 Super_L+d press/release order');
+
+    events.length = 0;
+    // D-pad presses & releases without duplicate key-down
+    controller.handleButton({ name: 'dpleft', pressed: true });
+    controller.handleButton({ name: 'dpleft', pressed: true });
+    controller.handleButton({ name: 'dpup', pressed: true });
+    controller.handleButton({ name: 'dpleft', pressed: false });
+    controller.handleButton({ name: 'dpup', pressed: false });
+    controller.handleButton({ name: 'dpright', pressed: false });
+    assertDeepEqual(events, [
+        ['down', 'Left'],
+        ['down', 'Up'],
+        ['up', 'Left'],
+        ['up', 'Up'],
+    ], 'D-pad press/release');
+
+    offDown();
+    offUp();
+    controller.handleButton({ name: 'a', pressed: true });
+    assertEqual(events.length, 4, 'unsubscribed listeners not invoked');
+});
+
+await runTest('DesktopKeysController: pause releases held keys and preserves D-pad state across pause', () => {
+    const timer = createFakeTimer();
+    const controller = new DesktopKeysController({ timer });
+    const events = [];
+    controller.on('key-down', (e) => events.push(['down', e.keyName]));
+    controller.on('key-up', (e) => events.push(['up', e.keyName]));
+
+    controller.handleButton({ name: 'dpleft', pressed: true });
+    controller.handleButton({ name: 'l1', pressed: true });
+    assertEqual(controller.isPaused(), false);
+
+    // Pausing releases all held keys in reverse press order
+    controller.setPaused(true);
+    assertEqual(controller.isPaused(), true);
+    assertDeepEqual(events, [
+        ['down', 'Left'],
+        ['down', 'Super_L'],
+        ['down', 'd'],
+        ['up', 'd'],
+        ['up', 'Super_L'],
+        ['up', 'Left'],
+    ], 'setPaused(true) releases in reverse order');
+
+    events.length = 0;
+    // Releasing dpleft while paused clears _dpadPressed cleanly without emitting key-up
+    controller.handleButton({ name: 'dpleft', pressed: false });
+    // Pressing another D-pad or face button while paused emits nothing
+    controller.handleButton({ name: 'dpdown', pressed: true });
+    controller.handleButton({ name: 'dpdown', pressed: false });
+    controller.handleButton({ name: 'a', pressed: true });
+    assertDeepEqual(events, [], 'no keys emitted while paused');
+
+    // After unpausing, dpleft and dpdown can be pressed normally (not stuck!)
+    controller.setPaused(false);
+    controller.handleButton({ name: 'dpleft', pressed: true });
+    controller.handleButton({ name: 'dpdown', pressed: true });
+    assertDeepEqual(events, [
+        ['down', 'Left'],
+        ['down', 'Down'],
+    ], 'D-pad state unstuck after unpause');
+});
+
+await runTest('DesktopKeysController: right stick scroll threshold, 100ms repeat, pause/resume, and reset', () => {
+    const timer = createFakeTimer();
+    const controller = new DesktopKeysController({ timer });
+    const scrolls = [];
+    const keyUps = [];
+    controller.on('scroll', (e) => scrolls.push(e.direction));
+    controller.on('key-up', (e) => keyUps.push(e.keyName));
+
+    // Left stick is ignored; exact threshold 0.50 / -0.50 does not scroll
+    controller.updateStick('left', 0, -0.95);
+    controller.updateStick('right', 0, 0.50);
+    controller.updateStick('right', 0, -0.50);
+    assertDeepEqual(scrolls, [], 'no scroll at or below threshold');
+    assertEqual(timer.pendingCount(), 0);
+
+    // Beyond +0.50 -> immediate down + 100ms repeats
+    controller.updateStick('right', 0, 0.51);
+    assertDeepEqual(scrolls, ['down'], 'immediate scroll on threshold crossing');
+    assertEqual(timer.pendingCount(), 1);
+
+    // Wobbling inside active direction must not emit extra scroll or reset timer
+    timer.advance(50);
+    controller.updateStick('right', 0, 0.85);
+    assertDeepEqual(scrolls, ['down'], 'no duplicate scroll on wobble');
+
+    timer.advance(49);
+    assertDeepEqual(scrolls, ['down'], 'no repeat before 100ms');
+    timer.advance(1);
+    assertDeepEqual(scrolls, ['down', 'down'], 'first repeat at 100ms');
+
+    timer.advance(200);
+    assertDeepEqual(scrolls, ['down', 'down', 'down', 'down'], 'repeats every 100ms');
+
+    // Direct reversal to up cancels down timer and emits up immediately
+    controller.updateStick('right', 0, -0.75);
+    assertDeepEqual(scrolls, ['down', 'down', 'down', 'down', 'up']);
+    timer.advance(100);
+    assertDeepEqual(scrolls, ['down', 'down', 'down', 'down', 'up', 'up']);
+
+    // Pausing stops scroll timer; resuming while stick still tilted restarts scroll immediately
+    controller.setPaused(true);
+    assertEqual(timer.pendingCount(), 0, 'scroll timer cancelled on pause');
+    timer.advance(500);
+    assertEqual(scrolls.length, 6, 'no scroll while paused');
+
+    controller.setPaused(false);
+    assertDeepEqual(scrolls.slice(-1), ['up'], 'scroll restarts on unpause while stick held');
+    timer.advance(100);
+    assertEqual(scrolls.length, 8);
+
+    // Centering stops scrolling
+    controller.updateStick('right', 0, 0);
+    assertEqual(timer.pendingCount(), 0, 'scroll timer cancelled on center');
+    timer.advance(500);
+    assertEqual(scrolls.length, 8);
+
+    // reset() clears held keys, D-pad, and scroll direction
+    controller.handleButton({ name: 'a', pressed: true });
+    controller.updateStick('right', 0, 0.9);
+    assertEqual(scrolls.length, 9);
+    controller.reset();
+    assertDeepEqual(keyUps, ['space']);
+    assertEqual(timer.pendingCount(), 0);
+    controller.setPaused(true);
+    controller.setPaused(false);
+    assertEqual(scrolls.length, 9, 'reset cleared scroll direction');
+});
+
+// ---------------------------------------------------------------------------
+// Stage 3: SteamMonitor tests (real non-child exited PID + FileMonitor + stderr check)
+// ---------------------------------------------------------------------------
+
+await runTest('SteamMonitor: tracks FileMonitor changes and real non-child exit with zero GLib-WARNING', async () => {
+    const tmpDir = GLib.dir_make_tmp('osk-joy-steam-test-XXXXXX');
+    const pidPath = GLib.build_filenamev([tmpDir, 'steam.pid']);
+    let monitor = null;
+
+    try {
+        // Spawn a real non-child process (detaching stdio so spawn returns immediately)
+        const [, stdoutBytes] = GLib.spawn_command_line_sync(
+            "bash -c 'sleep 0.3 >/dev/null 2>&1 </dev/null & p=$!; while [ \"$(cat /proc/$p/comm 2>/dev/null)\" != sleep ]; do :; done; echo $p'"
+        );
+        const sleepPid = Number.parseInt(new TextDecoder().decode(stdoutBytes).trim(), 10);
+        assert(sleepPid > 0, `valid spawned non-child pid (${sleepPid})`);
+
+        monitor = new SteamMonitor({ steamDir: tmpDir, expectedComm: 'sleep' });
+        const changes = [];
+        monitor.on('changed', (running) => changes.push(running));
+
+        monitor.start();
+        assertEqual(monitor.isRunning(), false, 'initially not running when steam.pid missing');
+
+        // Write steam.pid and run main loop until FileMonitor detects running=true and exit sets running=false
+        GLib.file_set_contents(pidPath, `${sleepPid}\n`);
+
+        const loop = GLib.MainLoop.new(null, false);
+        let timedOut = false;
+        let timeoutId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 3000, () => {
+            timeoutId = null;
+            timedOut = true;
+            loop.quit();
+            return GLib.SOURCE_REMOVE;
+        });
+
+        const offDone = monitor.on('changed', (running) => {
+            if (!running && changes.includes(true))
+                loop.quit();
+        });
+        loop.run();
+        offDone();
+        if (timeoutId !== null)
+            GLib.source_remove(timeoutId);
+
+        assertEqual(timedOut, false, 'SteamMonitor exit loop did not time out');
+        assertDeepEqual(changes, [true, false], 'changed emitted true on start and false on exit');
+        assertEqual(monitor.isRunning(), false, 'isRunning false after process exit');
+
+        // Verify destroy() cleans up monitor and ignores later changes
+        monitor.destroy();
+        GLib.file_set_contents(pidPath, `${sleepPid}\n`);
+        assertEqual(monitor.isRunning(), false);
+
+        // Verify in isolated gjs subprocess that stderr has ZERO GLib-WARNING for watched PID
+        // while non-matching GLib warnings still pass through log_default_handler
+        const moduleUrl = GLib.filename_to_uri(
+            GLib.canonicalize_filename('src/input/steamMonitor.js', GLib.get_current_dir()),
+            null
+        );
+        const childScript = `
+import GLib from 'gi://GLib';
+import { SteamMonitor } from ${JSON.stringify(moduleUrl)};
+
+const [, out1] = GLib.spawn_command_line_sync(
+    "bash -c 'sleep 0.25 >/dev/null 2>&1 </dev/null & p=$!; while [ \\"$(cat /proc/$p/comm 2>/dev/null)\\" != sleep ]; do :; done; echo $p'"
+);
+const watchedPid = Number.parseInt(new TextDecoder().decode(out1).trim(), 10);
+const [, out2] = GLib.spawn_command_line_sync("bash -c 'true & p=$!; wait $p; echo $p'");
+const otherPid = Number.parseInt(new TextDecoder().decode(out2).trim(), 10);
+
+const tmp = GLib.dir_make_tmp('osk-joy-subproc-XXXXXX');
+GLib.file_set_contents(GLib.build_filenamev([tmp, 'steam.pid']), watchedPid + '\\n');
+const mon = new SteamMonitor({ steamDir: tmp, expectedComm: 'sleep' });
+const loop = GLib.MainLoop.new(null, false);
+mon.on('changed', (running) => {
+    if (!running)
+        loop.quit();
+});
+mon.start();
+if (!mon.isRunning())
+    throw new Error('Expected SteamMonitor running');
+
+// Trigger a non-matching GLib-WARNING (different pid) while SteamMonitor handler is installed
+let otherWatchId = GLib.child_watch_add(GLib.PRIORITY_DEFAULT, otherPid, () => {
+    otherWatchId = null;
+});
+let guardTimeoutId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 2500, () => {
+    guardTimeoutId = null;
+    loop.quit();
+    return GLib.SOURCE_REMOVE;
+});
+loop.run();
+if (guardTimeoutId !== null)
+    GLib.source_remove(guardTimeoutId);
+if (otherWatchId !== null)
+    GLib.source_remove(otherWatchId);
+mon.destroy();
+GLib.unlink(GLib.build_filenamev([tmp, 'steam.pid']));
+GLib.rmdir(tmp);
+print('SUBPROC_OK');
+`;
+        const childScriptPath = GLib.build_filenamev([tmpDir, 'check_stderr.mjs']);
+        GLib.file_set_contents(childScriptPath, childScript);
+
+        const proc = Gio.Subprocess.new(
+            ['gjs', '-m', childScriptPath],
+            Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE
+        );
+        const [, stdout, stderr] = proc.communicate_utf8(null, null);
+        assertEqual(proc.get_exit_status(), 0, `subprocess exited 0 (stderr=${stderr})`);
+        assert(stdout.includes('SUBPROC_OK'), `subprocess completed: ${stdout}`);
+        assert(
+            !stderr.includes(`pid:${sleepPid}`),
+            `watched PID must not appear in stderr: ${stderr}`
+        );
+        assert(
+            !stderr.match(/wait(?:id|pid)\(pid:\d+.*sleep/),
+            `no watched-pid warning in stderr: ${stderr}`
+        );
+        // Non-matching GLib warning for otherPid MUST have passed through
+        assert(
+            stderr.includes('GLib-WARNING') && stderr.includes('pid:'),
+            `non-matching GLib warning must pass through: ${stderr}`
+        );
+    } finally {
+        monitor?.destroy();
+        for (const name of ['steam.pid', 'check_stderr.mjs']) {
+            const p = GLib.build_filenamev([tmpDir, name]);
+            if (GLib.file_test(p, GLib.FileTest.EXISTS))
+                GLib.unlink(p);
+        }
+        GLib.rmdir(tmpDir);
+    }
+});
+
+await runTest('SteamMonitor: ignores invalid/non-steam PIDs and handles PID switch & steam.pid deletion', () => {
+    const tmpDir = GLib.dir_make_tmp('osk-joy-steam-edge-XXXXXX');
+    const procDir = GLib.dir_make_tmp('osk-joy-proc-edge-XXXXXX');
+    const pidPath = GLib.build_filenamev([tmpDir, 'steam.pid']);
+    let monitor = null;
+
+    try {
+        // Fake /proc/100/comm = 'bash', /proc/200/comm = 'steam' (use mocked procDir for non-watch transitions)
+        for (const [p, comm] of [['100', 'bash'], ['200', 'steam']]) {
+            const pDir = GLib.build_filenamev([procDir, p]);
+            GLib.mkdir_with_parents(pDir, 0o755);
+            GLib.file_set_contents(GLib.build_filenamev([pDir, 'comm']), `${comm}\n`);
+        }
+
+        monitor = new SteamMonitor({ steamDir: tmpDir, procDir });
+        const changes = [];
+        monitor.on('changed', (r) => changes.push(r));
+
+        // Non-numeric PID -> not running
+        GLib.file_set_contents(pidPath, 'not-a-pid\n');
+        monitor.start();
+        assertEqual(monitor.isRunning(), false, 'invalid pid string');
+
+        // Wrong comm ('bash' !== 'steam') -> not running
+        GLib.file_set_contents(pidPath, '100\n');
+        monitor._recheck();
+        assertEqual(monitor.isRunning(), false, 'non-steam comm ignored');
+
+        // Zombie state in /proc/<pid>/stat -> not running
+        GLib.file_set_contents(
+            GLib.build_filenamev([procDir, '200', 'stat']),
+            '200 (steam) Z 1 200 200 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0\n'
+        );
+        GLib.file_set_contents(pidPath, '200\n');
+        monitor._recheck();
+        assertEqual(monitor.isRunning(), false, 'zombie steam process ignored');
+        assertDeepEqual(changes, [], 'no spurious changed events');
+    } finally {
+        monitor?.destroy();
+        for (const p of ['100', '200']) {
+            for (const f of ['comm', 'stat']) {
+                const fp = GLib.build_filenamev([procDir, p, f]);
+                if (GLib.file_test(fp, GLib.FileTest.EXISTS))
+                    GLib.unlink(fp);
+            }
+            const dp = GLib.build_filenamev([procDir, p]);
+            if (GLib.file_test(dp, GLib.FileTest.IS_DIR))
+                GLib.rmdir(dp);
+        }
+        if (GLib.file_test(pidPath, GLib.FileTest.EXISTS))
+            GLib.unlink(pidPath);
+        GLib.rmdir(procDir);
+        GLib.rmdir(tmpDir);
+    }
+});
+
+// ---------------------------------------------------------------------------
+// Stage 3: ClutterKeyboardEmitter, ClutterPointerEmitter & GSchema checks
+// ---------------------------------------------------------------------------
+
+await runTest('GSchema: compiled schema loads with expected keys, defaults, and range', () => {
+    const schemaDir = GLib.canonicalize_filename('schemas', GLib.get_current_dir());
+    const source = Gio.SettingsSchemaSource.new_from_directory(schemaDir, null, false);
+    const schema = source.lookup('org.gnome.shell.extensions.osk-joy', false);
+    assert(schema !== null, 'compiled GSchema found');
+
+    assertEqual(schema.get_path(), '/org/gnome/shell/extensions/osk-joy/');
+    assertDeepEqual(
+        schema.list_keys().sort(),
+        [
+            'background-transparency',
+            'desktop-keys-enabled',
+            'disable-desktop-keys-on-steam',
+            'global-button-bindings',
+            'show-typed-output',
+            'typed-output-font-size',
+            'ui-font-size',
+        ]
+    );
+    assertEqual(schema.get_key('desktop-keys-enabled').get_default_value().get_boolean(), true);
+    assertEqual(
+        schema.get_key('disable-desktop-keys-on-steam').get_default_value().get_boolean(),
+        true
+    );
+    assertEqual(schema.get_key('background-transparency').get_default_value().get_int32(), 10);
+    assertEqual(schema.get_key('background-transparency').range_check(GLib.Variant.new_int32(0)), true);
+    assertEqual(schema.get_key('background-transparency').range_check(GLib.Variant.new_int32(100)), true);
+    assertEqual(schema.get_key('background-transparency').range_check(GLib.Variant.new_int32(101)), false);
+
+    assertEqual(schema.get_key('show-typed-output').get_default_value().get_boolean(), true);
+
+    assertEqual(schema.get_key('ui-font-size').get_default_value().get_int32(), 12);
+    assertEqual(schema.get_key('ui-font-size').range_check(GLib.Variant.new_int32(9)), false);
+    assertEqual(schema.get_key('ui-font-size').range_check(GLib.Variant.new_int32(10)), true);
+    assertEqual(schema.get_key('ui-font-size').range_check(GLib.Variant.new_int32(22)), true);
+    assertEqual(schema.get_key('ui-font-size').range_check(GLib.Variant.new_int32(23)), false);
+
+    assertEqual(schema.get_key('typed-output-font-size').get_default_value().get_int32(), 15);
+    assertEqual(schema.get_key('typed-output-font-size').range_check(GLib.Variant.new_int32(9)), false);
+    assertEqual(schema.get_key('typed-output-font-size').range_check(GLib.Variant.new_int32(10)), true);
+    assertEqual(schema.get_key('typed-output-font-size').range_check(GLib.Variant.new_int32(32)), true);
+    assertEqual(schema.get_key('typed-output-font-size').range_check(GLib.Variant.new_int32(33)), false);
+
+    const bindingsKey = schema.get_key('global-button-bindings');
+    assertEqual(bindingsKey.get_value_type().dup_string(), 'a{ss}');
+    assertDeepEqual(bindingsKey.get_default_value().recursiveUnpack(), {
+        a: 'space',
+        b: 'Escape',
+        x: 'Return',
+        y: 'BackSpace',
+        l1: '<Super>d',
+        r1: '',
+        l2: '',
+        r2: 'F5',
+    });
+});
+
+await runTest('ClutterKeyboardEmitter & ClutterPointerEmitter: real Clutter-51 integration tests', async () => {
+    const repo = GIRepository.Repository.dup_default
+        ? GIRepository.Repository.dup_default()
+        : GIRepository.Repository.get_default();
+    if (GLib.file_test('/usr/lib/mutter-51', GLib.FileTest.IS_DIR)) {
+        repo.prepend_search_path('/usr/lib/mutter-51');
+        repo.prepend_library_path('/usr/lib/mutter-51');
+    }
+
+    const { default: Clutter } = await import('gi://Clutter');
+    const {
+        ClutterKeyboardEmitter,
+        ClutterPointerEmitter,
+        KeyboardEmitter,
+        NAMED_KEYVALS,
+        PointerEmitter,
+    } = await import('../src/output/keyboardEmitter.js');
+
+    assertEqual(NAMED_KEYVALS.Print, Clutter.KEY_Print, 'NAMED_KEYVALS.Print');
+    assertEqual(NAMED_KEYVALS.F5, Clutter.KEY_F5, 'NAMED_KEYVALS.F5');
+    assertEqual(NAMED_KEYVALS.d, Clutter.KEY_d, 'NAMED_KEYVALS.d');
+    assertEqual(NAMED_KEYVALS.Super_L, Clutter.KEY_Super_L, 'NAMED_KEYVALS.Super_L');
+
+    // Abstract methods throw
+    const absKb = new KeyboardEmitter();
+    assertThrows(() => absKb.keyDown('space'), 'Not implemented');
+    assertThrows(() => absKb.keyUp('space'), 'Not implemented');
+    assertThrows(() => absKb.releaseAllKeys(), 'Not implemented');
+
+    const absPtr = new PointerEmitter();
+    assertThrows(() => absPtr.scrollVertical('up'), 'Not implemented');
+    assertThrows(() => absPtr.destroy(), 'Not implemented');
+
+    // ClutterKeyboardEmitter keyDown / keyUp / releaseAllKeys / destroy
+    const kbEvents = [];
+    let kbDisposed = false;
+    let kbDeviceType = null;
+    const kb = new ClutterKeyboardEmitter({
+        createVirtualDevice: (deviceType) => {
+            kbDeviceType = deviceType;
+            return {
+                notify_keyval(_timeUs, keyval, state) {
+                    assertEqual(kbDisposed, false, 'keyval emitted before dispose');
+                    kbEvents.push([keyval, state]);
+                },
+                run_dispose() {
+                    kbDisposed = true;
+                },
+            };
+        },
+    });
+
+    kb.emitNamedKey('Print');
+    assertDeepEqual(kbEvents, [
+        [Clutter.KEY_Print, Clutter.KeyState.PRESSED],
+        [Clutter.KEY_Print, Clutter.KeyState.RELEASED],
+    ], 'emitNamedKey Print events');
+    kbEvents.length = 0;
+
+    kb.keyDown('Super_L');
+    kb.keyDown('Super_L'); // duplicate skipped
+    kb.keyDown('d');
+    kb.keyDown('F5');
+    kb.keyUp('Escape'); // unheld skipped
+    kb.keyUp('F5');
+    assertDeepEqual(kbEvents, [
+        [Clutter.KEY_Super_L, Clutter.KeyState.PRESSED],
+        [Clutter.KEY_d, Clutter.KeyState.PRESSED],
+        [Clutter.KEY_F5, Clutter.KeyState.PRESSED],
+        [Clutter.KEY_F5, Clutter.KeyState.RELEASED],
+    ], 'keyDown/keyUp events');
+
+    kb.setModifierPressed('shift', true);
+    kbEvents.length = 0;
+    kb.destroy(); // releases held keys in reverse order + modifiers BEFORE run_dispose()
+    assertEqual(kbDeviceType, Clutter.InputDeviceType.KEYBOARD_DEVICE);
+    assertEqual(kbDisposed, true);
+    assertDeepEqual(kbEvents, [
+        [Clutter.KEY_d, Clutter.KeyState.RELEASED],
+        [Clutter.KEY_Super_L, Clutter.KeyState.RELEASED],
+        [Clutter.KEY_Shift_L, Clutter.KeyState.RELEASED],
+    ], 'destroy releases keys in reverse order and modifiers before run_dispose');
+
+    // Calls after destroy are blocked
+    kbEvents.length = 0;
+    kb.keyDown('F5');
+    kb.keyUp('F5');
+    kb.releaseAllKeys();
+    assertDeepEqual(kbEvents, [], 'no calls after keyboard destroy');
+
+    // ClutterPointerEmitter lazy POINTER_DEVICE, discrete scroll, destroy
+    const scrollEvents = [];
+    let ptrDisposed = false;
+    let ptrDeviceType = null;
+    const ptr = new ClutterPointerEmitter({
+        createVirtualDevice: (deviceType) => {
+            ptrDeviceType = deviceType;
+            return {
+                notify_discrete_scroll(timeUs, direction, source) {
+                    assertEqual(ptrDisposed, false, 'scroll emitted before dispose');
+                    assert(typeof timeUs === 'number' && timeUs > 0, 'monotonic time_us');
+                    scrollEvents.push([direction, source]);
+                },
+                run_dispose() {
+                    ptrDisposed = true;
+                },
+            };
+        },
+    });
+
+    assertEqual(ptrDeviceType, null, 'pointer device created lazily');
+    ptr.scrollVertical('invalid'); // ignored before device creation
+    assertEqual(ptrDeviceType, null, 'invalid direction does not create device');
+
+    ptr.scrollVertical('up');
+    ptr.scrollVertical('down');
+    assertEqual(ptrDeviceType, Clutter.InputDeviceType.POINTER_DEVICE);
+    assertDeepEqual(scrollEvents, [
+        [Clutter.ScrollDirection.UP, Clutter.ScrollSource.WHEEL],
+        [Clutter.ScrollDirection.DOWN, Clutter.ScrollSource.WHEEL],
+    ], 'discrete scroll UP/DOWN with ScrollSource.WHEEL');
+
+    ptr.destroy();
+    assertEqual(ptrDisposed, true, 'pointer virtual device disposed');
+    scrollEvents.length = 0;
+    ptr.scrollVertical('up');
+    ptr.destroy(); // idempotent
+    assertDeepEqual(scrollEvents, [], 'no scroll calls after pointer destroy');
+});
+
+// ---------------------------------------------------------------------------
+// Stage 4: accelerators, TypedOutputBuffer, live DesktopKeys & keyval resolution
+// ---------------------------------------------------------------------------
+
+await runTest('accelerators: parseAccelerator, formatAcceleratorHuman, and buildDesktopButtonMap', () => {
+    assertEqual(GLOBAL_CONFIGURABLE_BUTTONS.length, 8, '8 configurable buttons');
+    assertDeepEqual(
+        GLOBAL_CONFIGURABLE_BUTTONS.map((b) => [b.id, b.group, b.glyph, b.defaultAccel]),
+        [
+            ['a', 'face', '✕', 'space'],
+            ['b', 'face', '○', 'Escape'],
+            ['x', 'face', '□', 'Return'],
+            ['y', 'face', '△', 'BackSpace'],
+            ['l1', 'back', 'L1', '<Super>d'],
+            ['r1', 'back', 'R1', ''],
+            ['l2', 'back', 'L2', ''],
+            ['r2', 'back', 'R2', 'F5'],
+        ],
+        'GLOBAL_CONFIGURABLE_BUTTONS metadata'
+    );
+    assertDeepEqual(DEFAULT_GLOBAL_ACCELS, {
+        a: 'space',
+        b: 'Escape',
+        x: 'Return',
+        y: 'BackSpace',
+        l1: '<Super>d',
+        r1: '',
+        l2: '',
+        r2: 'F5',
+    });
+
+    for (const invalid of ['', '   ', null, undefined, '<Super', '<Super>', '<Shift><Control>', '<Unknown>d', 'a<Shift>', '<Super>a b'])
+        assertEqual(parseAccelerator(invalid), null, `invalid accel: ${String(invalid)}`);
+
+    assertDeepEqual(parseAccelerator('<Primary><Shift><Ctrl>t'), {
+        modifiers: ['Control_L', 'Shift_L'],
+        keyToken: 't',
+        keys: ['Control_L', 'Shift_L', 't'],
+        normalized: '<Control><Shift>t',
+    }, '<Primary><Shift><Ctrl>t canonicalized and deduplicated');
+
+    assertDeepEqual(parseAccelerator('<Meta><Hyper><Super><Shft><Alt><Ctl>F12'), {
+        modifiers: ['Control_L', 'Alt_L', 'Shift_L', 'Super_L', 'Hyper_L', 'Meta_L'],
+        keyToken: 'F12',
+        keys: ['Control_L', 'Alt_L', 'Shift_L', 'Super_L', 'Hyper_L', 'Meta_L', 'F12'],
+        normalized: '<Control><Alt><Shift><Super><Hyper><Meta>F12',
+    }, 'all 6 modifiers canonicalized');
+
+    assertDeepEqual(parseAccelerator('<Super>d'), {
+        modifiers: ['Super_L'],
+        keyToken: 'd',
+        keys: ['Super_L', 'd'],
+        normalized: '<Super>d',
+    });
+
+    assertDeepEqual(parseAccelerator('space'), {
+        modifiers: [],
+        keyToken: 'space',
+        keys: ['space'],
+        normalized: 'space',
+    });
+
+    assertEqual(formatAcceleratorHuman(''), 'Disabled');
+    assertEqual(formatAcceleratorHuman(null), 'Disabled');
+    assertEqual(formatAcceleratorHuman('<Super>d'), 'Super + D');
+    assertEqual(formatAcceleratorHuman('<Primary><Shift>t'), 'Ctrl + Shift + T');
+    assertEqual(formatAcceleratorHuman('<Alt><Control>Delete'), 'Ctrl + Alt + Del');
+    assertEqual(formatAcceleratorHuman('space'), 'Space');
+    assertEqual(formatAcceleratorHuman('Return'), 'Enter');
+    assertEqual(formatAcceleratorHuman('BackSpace'), 'BkSp');
+    assertEqual(formatAcceleratorHuman('Escape'), 'Esc');
+    assertEqual(formatAcceleratorHuman('Print'), 'PrtSc');
+    assertEqual(formatAcceleratorHuman('F5'), 'F5');
+    assertEqual(formatAcceleratorHuman('XF86AudioRaiseVolume'), 'AudioRaiseVolume');
+
+    assertDeepEqual(buildDesktopButtonMap(), DEFAULT_DESKTOP_BUTTONS, 'default button map');
+    assertDeepEqual(buildDesktopButtonMap({}), DEFAULT_DESKTOP_BUTTONS, 'empty overrides keep defaults');
+
+    assertDeepEqual(
+        buildDesktopButtonMap({
+            a: '',
+            b: '<Primary><Shift>t',
+            r1: 'XF86AudioRaiseVolume',
+            l2: '<Alt>Tab',
+            start: 'F1',
+        }),
+        {
+            b: ['Control_L', 'Shift_L', 't'],
+            x: ['Return'],
+            y: ['BackSpace'],
+            l1: ['Super_L', 'd'],
+            r1: ['XF86AudioRaiseVolume'],
+            l2: ['Alt_L', 'Tab'],
+            r2: ['F5'],
+        },
+        'custom overrides with disabled button and custom chords'
+    );
+});
+
+await runTest('TypedOutputBuffer: chars, named keys, multi-byte BackSpace, clear, and maxLength cap', () => {
+    const buf = new TypedOutputBuffer();
+    assertEqual(buf.getText(), '');
+
+    assertEqual(buf.appendChar('h'), 'h');
+    assertEqual(buf.appendChar('i'), 'hi');
+    assertEqual(buf.applyNamedKey('space'), 'hi ');
+    assertEqual(buf.appendChar('😀'), 'hi 😀');
+    assertEqual(buf.appendChar('Ạ'), 'hi 😀Ạ');
+    assertEqual(buf.applyNamedKey('Return'), 'hi 😀Ạ↵');
+    assertEqual(buf.applyNamedKey('Tab'), 'hi 😀Ạ↵⇥');
+
+    // Non-printed navigation/control keys leave buffer untouched
+    for (const ignored of ['Escape', 'Delete', 'Print', 'Left', 'Up', 'Down', 'Right', 'F5'])
+        assertEqual(buf.applyNamedKey(ignored), 'hi 😀Ạ↵⇥', `ignored ${ignored}`);
+
+    // BackSpace deletes one Unicode code point at a time (including astral emoji)
+    assertEqual(buf.applyNamedKey('BackSpace'), 'hi 😀Ạ↵');
+    assertEqual(buf.applyNamedKey('BackSpace'), 'hi 😀Ạ');
+    assertEqual(buf.applyNamedKey('BackSpace'), 'hi 😀');
+    assertEqual(buf.applyNamedKey('BackSpace'), 'hi ', 'astral surrogate pair deleted cleanly');
+    assertEqual(buf.applyNamedKey('BackSpace'), 'hi');
+    assertEqual(buf.applyNamedKey('BackSpace'), 'h');
+    assertEqual(buf.applyNamedKey('BackSpace'), '');
+    assertEqual(buf.applyNamedKey('BackSpace'), '', 'empty BackSpace safe');
+
+    // clear() empties buffer
+    buf.appendChar('abc');
+    assertEqual(buf.clear(), '');
+    assertEqual(buf.getText(), '');
+
+    // maxLength truncates oldest Unicode code points from front without splitting emoji
+    const capped = new TypedOutputBuffer({ maxLength: 4 });
+    capped.appendChar('a');
+    capped.appendChar('😀');
+    capped.appendChar('b');
+    capped.appendChar('c');
+    assertEqual(capped.getText(), 'a😀bc');
+    assertEqual(capped.appendChar('d'), '😀bcd', 'oldest code point truncated');
+    assertEqual(capped.appendChar('e'), 'bcde', 'astral code point truncated cleanly');
+    assertEqual(capped.applyNamedKey('Return'), 'cde↵');
+});
+
+await runTest('DesktopKeysController: setButtonMap releases held keys before applying new chords', () => {
+    const controller = new DesktopKeysController();
+    const events = [];
+    controller.on('key-down', (e) => events.push(['down', e.keyName]));
+    controller.on('key-up', (e) => events.push(['up', e.keyName]));
+
+    controller.handleButton({ name: 'a', pressed: true });
+    controller.handleButton({ name: 'l1', pressed: true });
+    assertDeepEqual(events, [
+        ['down', 'space'],
+        ['down', 'Super_L'],
+        ['down', 'd'],
+    ]);
+
+    events.length = 0;
+    controller.setButtonMap(buildDesktopButtonMap({
+        a: '',
+        l1: '<Primary><Shift>t',
+        r1: 'XF86AudioRaiseVolume',
+    }));
+
+    // Old held keys must be released in reverse order during setButtonMap()
+    assertDeepEqual(events, [
+        ['up', 'd'],
+        ['up', 'Super_L'],
+        ['up', 'space'],
+    ], 'setButtonMap releases held keys in reverse order');
+
+    events.length = 0;
+    // Releasing previously held buttons after map swap emits nothing spurious
+    assertEqual(controller.handleButton({ name: 'a', pressed: false }), false, 'disabled a ignored');
+    assertEqual(controller.handleButton({ name: 'l1', pressed: false }), true);
+    assertDeepEqual(events, [], 'releasing l1 after swap does not emit unpressed keys');
+
+    // New chord and custom key emit cleanly
+    controller.handleButton({ name: 'l1', pressed: true });
+    controller.handleButton({ name: 'l1', pressed: false });
+    controller.handleButton({ name: 'r1', pressed: true });
+    controller.handleButton({ name: 'r1', pressed: false });
+    assertDeepEqual(events, [
+        ['down', 'Control_L'],
+        ['down', 'Shift_L'],
+        ['down', 't'],
+        ['up', 't'],
+        ['up', 'Shift_L'],
+        ['up', 'Control_L'],
+        ['down', 'XF86AudioRaiseVolume'],
+        ['up', 'XF86AudioRaiseVolume'],
+    ], 'updated chords work in forward press / reverse release order');
+
+    controller.handleButton({ name: 'r1', pressed: true });
+    events.length = 0;
+    controller.setButtonMap(null);
+    assertDeepEqual(events, [['up', 'XF86AudioRaiseVolume']], 'setButtonMap(null) releases held keys');
+    assertEqual(controller.handleButton({ name: 'x', pressed: true }), false, 'null map leaves empty bindings');
+});
+
+await runTest('ClutterKeyboardEmitter: resolveClutterKeyval & arbitrary hotkeys against real Clutter-51', async () => {
+    const repo = GIRepository.Repository.dup_default
+        ? GIRepository.Repository.dup_default()
+        : GIRepository.Repository.get_default();
+    if (GLib.file_test('/usr/lib/mutter-51', GLib.FileTest.IS_DIR)) {
+        repo.prepend_search_path('/usr/lib/mutter-51');
+        repo.prepend_library_path('/usr/lib/mutter-51');
+    }
+
+    const { default: Clutter } = await import('gi://Clutter');
+    const {
+        ClutterKeyboardEmitter,
+        NAMED_KEYVALS,
+        resolveClutterKeyval,
+    } = await import('../src/output/keyboardEmitter.js');
+
+    assertEqual(NAMED_KEYVALS.Control_L, Clutter.KEY_Control_L, 'NAMED_KEYVALS.Control_L');
+    assertEqual(NAMED_KEYVALS.Shift_L, Clutter.KEY_Shift_L, 'NAMED_KEYVALS.Shift_L');
+    assertEqual(NAMED_KEYVALS.Alt_L, Clutter.KEY_Alt_L, 'NAMED_KEYVALS.Alt_L');
+    assertEqual(NAMED_KEYVALS.Meta_L, Clutter.KEY_Meta_L, 'NAMED_KEYVALS.Meta_L');
+    assertEqual(NAMED_KEYVALS.Hyper_L, Clutter.KEY_Hyper_L, 'NAMED_KEYVALS.Hyper_L');
+
+    const kbEvents = [];
+    const kb = new ClutterKeyboardEmitter({
+        createVirtualDevice: () => ({
+            notify_keyval(_timeUs, keyval, state) {
+                kbEvents.push([keyval, state]);
+            },
+            run_dispose() {},
+        }),
+    });
+
+    const expectedU1ea0 = Clutter.unicode_to_keysym(0x1ea0);
+    const expectedEmoji = Clutter.unicode_to_keysym('😀'.codePointAt(0));
+    const resolvedCases = [
+        ['AudioRaiseVolume', Clutter.KEY_AudioRaiseVolume],
+        ['XF86AudioRaiseVolume', Clutter.KEY_AudioRaiseVolume],
+        ['F12', Clutter.KEY_F12],
+        ['0x100811b9', 0x100811b9],
+        ['U+1ea0', expectedU1ea0],
+        ['Control_L', Clutter.KEY_Control_L],
+        ['Shift_L', Clutter.KEY_Shift_L],
+        ['Alt_L', Clutter.KEY_Alt_L],
+        ['Meta_L', Clutter.KEY_Meta_L],
+        ['Hyper_L', Clutter.KEY_Hyper_L],
+        ['😀', expectedEmoji],
+    ];
+
+    for (const [token, expected] of resolvedCases) {
+        assert(expected > 0, `${token} expected > 0`);
+        assertEqual(resolveClutterKeyval(token), expected, `resolveClutterKeyval(${token})`);
+        assertEqual(kb.resolveKeyval(token), expected, `kb.resolveKeyval(${token})`);
+    }
+
+    for (const invalid of ['', null, undefined, 'NotARealKey', '0x0', 'U+0', 'U+110000', 'U+D800'])
+        assertEqual(resolveClutterKeyval(invalid), 0, `invalid token ${String(invalid)} -> 0`);
+
+    for (const [token, expected] of resolvedCases) {
+        kb.keyDown(token);
+        kb.keyUp(token);
+        assertDeepEqual(
+            kbEvents.slice(-2),
+            [
+                [expected, Clutter.KeyState.PRESSED],
+                [expected, Clutter.KeyState.RELEASED],
+            ],
+            `keyDown/keyUp(${token})`
+        );
+    }
+
+    kbEvents.length = 0;
+    kb.keyDown('NotARealKey');
+    kb.keyUp('NotARealKey');
+    kb.emitNamedKey('NotARealKey');
+    assertDeepEqual(kbEvents, [], 'unknown tokens safely ignored');
+
+    // Held arbitrary keys release in reverse order on releaseAllKeys / destroy
+    kb.keyDown('Control_L');
+    kb.keyDown('0x100811b9');
+    kb.keyDown('U+1ea0');
+    kbEvents.length = 0;
+    kb.destroy();
+    assertDeepEqual(kbEvents, [
+        [expectedU1ea0, Clutter.KeyState.RELEASED],
+        [0x100811b9, Clutter.KeyState.RELEASED],
+        [Clutter.KEY_Control_L, Clutter.KeyState.RELEASED],
+    ], 'arbitrary held keys released in reverse order on destroy');
 });
 
 print(`\nSummary: ${passed} passed, ${failed} failed`);

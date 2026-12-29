@@ -1,6 +1,7 @@
 import Cairo from 'cairo';
 import Clutter from 'gi://Clutter';
 import GLib from 'gi://GLib';
+import Pango from 'gi://Pango';
 import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
@@ -34,7 +35,6 @@ const MODIFIER_DISPLAY_ORDER = Object.freeze([
 ]);
 
 const COLORS = Object.freeze({
-    wheelBg: [0.09, 0.11, 0.15, 0.92],
     wheelRingStroke: [1.0, 1.0, 1.0, 0.14],
     wedgeIdle: [0.16, 0.19, 0.26, 0.85],
     wedgeDimmed: [0.12, 0.14, 0.20, 0.70],
@@ -141,6 +141,16 @@ export class WheelOverlay {
     constructor(keymap) {
         this._keymap = keymap;
         this._destroyed = false;
+        this._unredirectDisabled = false;
+        this._bgTransparency = 10;
+        this._wheelBgAlpha = 0.90;
+        this._showTypedOutput = true;
+        this._uiFontSize = 12;
+        this._typedOutputFontSize = 15;
+        this._typedText = '';
+        this._typedBox = null;
+        this._typedLabel = null;
+        this._controlsDeck = null;
         this._state = cloneDefaultState();
         this._connectionStatus = {
             connected: false,
@@ -182,6 +192,7 @@ export class WheelOverlay {
         if (this._destroyed)
             return;
 
+        this._disableUnredirect();
         this.actor.visible = true;
         this._updatePosition();
         Main.uiGroup.set_child_above_sibling(this.actor, null);
@@ -198,6 +209,7 @@ export class WheelOverlay {
         this._clearFlashTimeout();
         this._flashState = null;
         this.actor.visible = false;
+        this._restoreUnredirect();
         this._renderPreview();
         this._renderControls();
     }
@@ -297,6 +309,111 @@ export class WheelOverlay {
     }
 
     /**
+     * Shows or hides the Looking Glass typed-output preview bar.
+     *
+     * @param {boolean} enabled Whether the typed-output bar should be visible.
+     */
+    setShowTypedOutput(enabled) {
+        if (this._destroyed)
+            return;
+
+        this._showTypedOutput = Boolean(enabled);
+        if (this._typedBox)
+            this._typedBox.visible = this._showTypedOutput;
+
+        if (this.actor.visible)
+            this._updatePosition();
+    }
+
+    /**
+     * Updates the typed-output preview text with a prompt prefix and cursor.
+     *
+     * @param {string} text Current typed buffer contents.
+     */
+    setTypedText(text) {
+        if (this._destroyed)
+            return;
+
+        const next = typeof text === 'string' ? text : '';
+        this._typedText = next;
+        if (this._typedLabel)
+            this._typedLabel.text = next.length > 0 ? `▸ ${next}_` : '▸ _';
+    }
+
+    /**
+     * Scales overlay UI text and Cairo wheel labels proportionally (`10..22 px`).
+     *
+     * @param {number} px Base UI font size in pixels.
+     */
+    setUiFontSize(px) {
+        if (this._destroyed)
+            return;
+
+        const raw = typeof px === 'number' && Number.isFinite(px) ? px : 12;
+        const clamped = Math.max(10, Math.min(22, Math.round(raw)));
+        this._uiFontSize = clamped;
+        this._applyUiFontSize();
+        this._queueRepaint();
+
+        if (this.actor.visible)
+            this._updatePosition();
+    }
+
+    /**
+     * Updates the typed-output preview font size (`10..32 px`).
+     *
+     * @param {number} px Font size in pixels.
+     */
+    setTypedOutputFontSize(px) {
+        if (this._destroyed)
+            return;
+
+        const raw = typeof px === 'number' && Number.isFinite(px) ? px : 15;
+        const clamped = Math.max(10, Math.min(32, Math.round(raw)));
+        this._typedOutputFontSize = clamped;
+
+        if (this._typedLabel)
+            this._typedLabel.style = `font-size: ${clamped}px;`;
+
+        if (this.actor.visible)
+            this._updatePosition();
+    }
+
+    /**
+     * Updates the backdrop transparency for the overlay, typed box, controls deck, and wheel backgrounds.
+     *
+     * @param {number} percent Transparency percentage (`0..100`).
+     */
+    setTransparency(percent) {
+        if (this._destroyed)
+            return;
+
+        const raw = typeof percent === 'number' && Number.isFinite(percent) ? percent : 10;
+        const clamped = Math.max(0, Math.min(100, raw));
+        const alpha = Math.max(0, Math.min(1, 1 - clamped / 100));
+        const controlsAlpha = alpha * 0.80;
+        const typedAlpha = alpha * 0.86;
+
+        this._bgTransparency = clamped;
+        this._wheelBgAlpha = alpha;
+        this.actor.style =
+            `background-color: rgba(18, 20, 26, ${alpha.toFixed(2)}); ` +
+            `border-color: rgba(255, 255, 255, ${(0.14 * alpha).toFixed(2)}); ` +
+            `box-shadow: 0 14px 36px rgba(0, 0, 0, ${(0.55 * alpha).toFixed(2)});`;
+        if (this._typedBox) {
+            this._typedBox.style =
+                `background-color: rgba(34, 38, 48, ${typedAlpha.toFixed(2)}); ` +
+                `border-color: rgba(255, 255, 255, ${(0.14 * alpha).toFixed(2)});`;
+        }
+        if (this._controlsDeck) {
+            this._controlsDeck.style =
+                `background-color: rgba(12, 15, 22, ${controlsAlpha.toFixed(2)}); ` +
+                `border-color: rgba(255, 255, 255, ${(0.09 * alpha).toFixed(2)});`;
+        }
+        this._queueRepaint();
+    }
+
+    /**
      * Briefly highlights the emitted wedge on the right wheel and updates preview.
      *
      * @param {number} layer1 Emitted Layer 1 section index.
@@ -361,6 +478,7 @@ export class WheelOverlay {
         this._destroyed = true;
         this._clearFlashTimeout();
         this._flashState = null;
+        this._restoreUnredirect();
 
         if (this._leftRepaintId) {
             this._leftWheel.disconnect(this._leftRepaintId);
@@ -390,6 +508,12 @@ export class WheelOverlay {
         this._dpadLabels?.clear();
         this._modPills?.clear();
         this._faceButtons?.clear();
+        this._typedBox = null;
+        this._typedLabel = null;
+        this._statusLabel = null;
+        this._previewLabel = null;
+        this._hintLabel = null;
+        this._controlsDeck = null;
         this.actor.destroy();
     }
 
@@ -421,6 +545,28 @@ export class WheelOverlay {
         header.add_child(this._statusLabel);
         header.add_child(this._previewLabel);
         this.actor.add_child(header);
+
+        this._typedBox = new St.BoxLayout({
+            orientation: Clutter.Orientation.HORIZONTAL,
+            reactive: false,
+            can_focus: false,
+            visible: this._showTypedOutput,
+            style_class: 'osk-joy-typed-box',
+            x_expand: true,
+        });
+
+        this._typedLabel = new St.Label({
+            text: '▸ _',
+            reactive: false,
+            can_focus: false,
+            style_class: 'osk-joy-typed-text',
+            x_expand: true,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._typedLabel.clutter_text.set_single_line_mode(true);
+        this._typedLabel.clutter_text.set_ellipsize(Pango.EllipsizeMode.START);
+        this._typedBox.add_child(this._typedLabel);
+        this.actor.add_child(this._typedBox);
 
         const wheelsBox = new St.BoxLayout({
             orientation: Clutter.Orientation.HORIZONTAL,
@@ -456,16 +602,49 @@ export class WheelOverlay {
         wheelsBox.add_child(this._rightWheel);
         this.actor.add_child(wheelsBox);
 
-        this.actor.add_child(this._buildControlsDeck());
+        this._controlsDeck = this._buildControlsDeck();
+        this.actor.add_child(this._controlsDeck);
 
         this._hintLabel = new St.Label({
-            text: 'L-Stick: Section  •  R-Stick: Symbol  •  LT/RT/LB/RB: Mods  •  D-Pad: Arrows  •  Face: Keys',
+            text: 'Guide+✕: Toggle  •  L-Stick: Section  •  R-Stick: Symbol  •  LT/RT/LB/RB: Mods  •  D-Pad: Arrows',
             reactive: false,
             can_focus: false,
             style_class: 'osk-joy-hint',
             x_expand: true,
         });
         this.actor.add_child(this._hintLabel);
+
+        this._applyUiFontSize();
+        this.setTypedOutputFontSize(this._typedOutputFontSize);
+    }
+
+    _applyUiFontSize() {
+        const basePx = this._uiFontSize;
+        const subPx = Math.max(9, Math.round(11 * (basePx / 12)));
+        const baseStyle = `font-size: ${basePx}px;`;
+        const subStyle = `font-size: ${subPx}px;`;
+
+        if (this._statusLabel)
+            this._statusLabel.style = baseStyle;
+        if (this._previewLabel)
+            this._previewLabel.style = baseStyle;
+        if (this._hintLabel)
+            this._hintLabel.style = subStyle;
+
+        if (this._dpadLabels) {
+            for (const label of this._dpadLabels.values())
+                label.style = subStyle;
+        }
+        if (this._modPills) {
+            for (const pill of this._modPills.values())
+                pill.style = subStyle;
+        }
+        if (this._faceButtons) {
+            for (const { glyph, label } of this._faceButtons.values()) {
+                glyph.style = subStyle;
+                label.style = subStyle;
+            }
+        }
     }
 
     _buildControlsDeck() {
@@ -788,6 +967,26 @@ export class WheelOverlay {
         this._flashTimeoutId = 0;
     }
 
+    /**
+     * Disables Mutter fullscreen unredirection while the overlay is visible.
+     */
+    _disableUnredirect() {
+        if (this._unredirectDisabled)
+            return;
+        global.compositor?.disable_unredirect?.();
+        this._unredirectDisabled = true;
+    }
+
+    /**
+     * Restores Mutter fullscreen unredirection when the overlay is hidden or destroyed.
+     */
+    _restoreUnredirect() {
+        if (!this._unredirectDisabled)
+            return;
+        this._unredirectDisabled = false;
+        global.compositor?.enable_unredirect?.();
+    }
+
     _paintWheel(area, side) {
         if (this._destroyed)
             return;
@@ -802,12 +1001,18 @@ export class WheelOverlay {
             const innerRadius = outerRadius * 0.30;
             const labelRadius = (innerRadius + outerRadius) * 0.54;
 
+            const ringAlpha = COLORS.wheelRingStroke[3] * Math.min(1, this._wheelBgAlpha / 0.90);
             cr.newPath();
             cr.arc(cx, cy, outerRadius + 4, 0, Math.PI * 2);
-            setSourceRgba(cr, COLORS.wheelBg);
+            setSourceRgba(cr, [0.09, 0.11, 0.15, this._wheelBgAlpha]);
             cr.fillPreserve();
             cr.setLineWidth(1.5);
-            setSourceRgba(cr, COLORS.wheelRingStroke);
+            setSourceRgba(cr, [
+                COLORS.wheelRingStroke[0],
+                COLORS.wheelRingStroke[1],
+                COLORS.wheelRingStroke[2],
+                ringAlpha,
+            ]);
             cr.stroke();
 
             if (side === 'left')
@@ -824,12 +1029,13 @@ export class WheelOverlay {
             cr.stroke();
 
             const hubText = side === 'left' ? 'L1' : 'L2';
+            const scale = this._uiFontSize / 12;
             drawCenteredText(
                 cr,
                 hubText,
                 cx,
                 cy,
-                Math.max(10, outerRadius * 0.13),
+                Math.max(10, outerRadius * 0.13) * scale,
                 COLORS.textDimmed,
                 true
             );
@@ -842,7 +1048,8 @@ export class WheelOverlay {
     }
 
     _paintLeftSectors(cr, cx, cy, innerRadius, outerRadius, labelRadius) {
-        const fontSize = Math.max(11, outerRadius * 0.145);
+        const scale = this._uiFontSize / 12;
+        const fontSize = Math.max(11, outerRadius * 0.145) * scale;
 
         for (let i = 0; i < NUM_SECTORS; i++) {
             const { startRad, endRad, centerRad } = sectorArcAnglesRad(i);
@@ -880,10 +1087,11 @@ export class WheelOverlay {
         const { layer1, layer2Preview, armedLayer2 } = this._state;
         const symbols = layer1 !== null ? this._keymap?.getLayer2Symbols(layer1) : null;
         const activeLayer2 = armedLayer2 ?? layer2Preview;
-        const symbolFontSize = Math.max(14, outerRadius * 0.21);
-        const splitMainFontSize = Math.max(14, outerRadius * 0.215);
-        const cornerFontSize = Math.max(10, outerRadius * 0.115);
-        const placeholderFontSize = Math.max(16, outerRadius * 0.22);
+        const scale = this._uiFontSize / 12;
+        const symbolFontSize = Math.max(14, outerRadius * 0.21) * scale;
+        const splitMainFontSize = Math.max(14, outerRadius * 0.215) * scale;
+        const cornerFontSize = Math.max(10, outerRadius * 0.115) * scale;
+        const placeholderFontSize = Math.max(16, outerRadius * 0.22) * scale;
         const splitMainRadius = innerRadius + (outerRadius - innerRadius) * 0.44;
         const cornerRadius = innerRadius + (outerRadius - innerRadius) * 0.78;
 

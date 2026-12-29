@@ -50,6 +50,21 @@
     border-color: rgba(134, 239, 172, 0.55);
 }
 
+.osk-joy-typed-box {
+    padding: 6px 12px;
+    border-radius: 10px;
+    background-color: rgba(34, 38, 48, 0.78);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    max-width: 580px;
+}
+
+.osk-joy-typed-text {
+    font-family: monospace;
+    font-size: 15px;
+    font-weight: 600;
+    color: #f8fafc;
+}
+
 .osk-joy-wheels {
     spacing: 18px;
 }

@@ -41,7 +41,7 @@ export const FACE_BUTTON_GLYPHS = Object.freeze({
     b: '○',
 });
 
-function charBinding(button, ch, shiftedOnly = false) {
+function charBinding(button, ch, shiftedOnly = false, shiftEmitChar = null) {
     return Object.freeze({
         button,
         glyph: FACE_BUTTON_GLYPHS[button],
@@ -49,6 +49,7 @@ function charBinding(button, ch, shiftedOnly = false) {
         keyName: null,
         emitChar: ch,
         shiftedOnly,
+        shiftEmitChar,
     });
 }
 
@@ -91,7 +92,8 @@ export const FACE_BUTTON_IDLE_BINDINGS = Object.freeze({
  *   label: string,
  *   keyName: string|null,
  *   emitChar: string|null,
- *   shiftedOnly: boolean
+ *   shiftedOnly: boolean,
+ *   shiftEmitChar?: string|null
  * }>>>[]}
  */
 export const FACE_BUTTON_LAYER_BINDINGS = Object.freeze([
@@ -126,8 +128,8 @@ export const FACE_BUTTON_LAYER_BINDINGS = Object.freeze([
         b: charBinding('b', '>', true),
     }),
     Object.freeze({
-        y: charBinding('y', '`', false),
-        x: charBinding('x', '~', true),
+        y: charBinding('y', '`', false, '~'),
+        x: keyBinding('x', 'PrtSc', 'Print'),
         a: keyBinding('a', 'Tab', 'Tab'),
         b: keyBinding('b', 'Del', 'Delete'),
     }),
@@ -325,20 +327,26 @@ export class Keymap {
         }
 
         const layerBindings = FACE_BUTTON_LAYER_BINDINGS[layer1Index];
+        const shiftActive = this._modifiers.shift;
         const nonShiftModActive = this.isNonShiftModifierActive();
 
         return FACE_BUTTON_ORDER.map((button) => {
             const raw = layerBindings[button];
             const visible = !(nonShiftModActive && raw.shiftedOnly);
-            // Lift held Shift around unshifted punctuation chars so LT+dot emits '.' rather than '>'.
+            const useShiftVariant =
+                Boolean(raw.shiftEmitChar) && shiftActive && !nonShiftModActive;
+            const label = useShiftVariant ? raw.shiftEmitChar : raw.label;
+            const emitChar = useShiftVariant ? raw.shiftEmitChar : raw.emitChar;
+            // Lift held Shift around unshifted punctuation chars so LT+dot emits '.' rather than '>',
+            // while keeping Shift active when shiftEmitChar is active (e.g. '~' on US XKB).
             const exactUnshifted =
-                !nonShiftModActive && !raw.shiftedOnly && raw.emitChar !== null;
+                !useShiftVariant && !nonShiftModActive && !raw.shiftedOnly && raw.emitChar !== null;
 
             return {
                 button: raw.button,
                 glyph: raw.glyph,
-                label: raw.label,
-                emitChar: raw.emitChar,
+                label,
+                emitChar,
                 keyName: raw.keyName,
                 shiftedOnly: raw.shiftedOnly,
                 visible,
