@@ -5,7 +5,12 @@
  */
 
 import { buildDesktopButtonMap } from './accelerators.js';
-import { ActivationController } from './activation.js';
+import {
+    ActivationController,
+    DEFAULT_STICK_THRESHOLD_PERCENT,
+    computeScaledThresholds,
+    normalizeStickThresholdPercent,
+} from './activation.js';
 import { normalizeInputDeliveryMode } from './compositionBuffer.js';
 import { GrabCompositionSession, LiveDeliverySession } from './deliverySessions.js';
 import { DesktopKeysController, GlobalHotkeyTracker } from './desktopKeys.js';
@@ -66,6 +71,7 @@ export class InputCoordinator extends EventEmitter {
      *   desktopKeysEnabled?: boolean,
      *   disableDesktopKeysOnSteam?: boolean,
      *   showTypedOutput?: boolean,
+     *   stickActionThreshold?: number,
      *   restricted?: boolean,
      *   steamRunning?: boolean
      * }} [options] Coordinator dependencies and initial policy flags.
@@ -88,15 +94,24 @@ export class InputCoordinator extends EventEmitter {
             desktopKeysEnabled = true,
             disableDesktopKeysOnSteam = true,
             showTypedOutput = true,
+            stickActionThreshold = DEFAULT_STICK_THRESHOLD_PERCENT,
             restricted = false,
             steamRunning = false,
         } = options ?? {};
 
         this._keymap = keymap ?? new Keymap();
         this._typedBuffer = typedBuffer ?? new TypedOutputBuffer();
-        this._activation = activation ?? new ActivationController({ timer });
+        this._stickActionThreshold = normalizeStickThresholdPercent(stickActionThreshold);
+        this._activation = activation ?? new ActivationController({
+            timer,
+            thresholds: computeScaledThresholds(this._stickActionThreshold),
+        });
         this._hotkey = hotkey ?? new GlobalHotkeyTracker();
-        this._desktopKeys = desktopKeys ?? new DesktopKeysController({ timer, paused: true });
+        this._desktopKeys = desktopKeys ?? new DesktopKeysController({
+            timer,
+            paused: true,
+            scrollThreshold: this._stickActionThreshold / 100,
+        });
         this._emitter = emitter;
         this._pointerEmitter = pointerEmitter;
         this._overlay = overlay;
@@ -322,6 +337,27 @@ export class InputCoordinator extends EventEmitter {
         }
 
         this._openOverlay();
+    }
+
+    /**
+     * Applies the stick action threshold percent to OSK and Global Keys scroll.
+     *
+     * @param {number} percent Requested percent (normalized to 25-85).
+     */
+    setStickActionThreshold(percent) {
+        if (this._destroyed)
+            return;
+
+        this._stickActionThreshold = normalizeStickThresholdPercent(percent);
+        this._activation.setThresholds(computeScaledThresholds(this._stickActionThreshold));
+        this._desktopKeys.setScrollThreshold(this._stickActionThreshold / 100);
+    }
+
+    /**
+     * @returns {number} Current stick action threshold percent.
+     */
+    getStickActionThreshold() {
+        return this._stickActionThreshold;
     }
 
     /**

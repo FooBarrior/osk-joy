@@ -65,6 +65,7 @@ export class WheelOverlay {
         this._wheelBgAlpha = DEFAULT_WHEEL_ALPHA;
         this._showStatusMessages = false;
         this._showTypedOutput = true;
+        this._showStickPosition = false;
         this._compositionMode = false;
         this._compositionDisplay = { before: '', after: '' };
         this._uiFontSize = 12;
@@ -351,6 +352,19 @@ export class WheelOverlay {
 
         if (this.actor.visible)
             this._updatePosition();
+    }
+
+    /**
+     * Shows or hides the analog stick position dot on both wheels.
+     *
+     * @param {boolean} enabled Whether the reticle should be drawn.
+     */
+    setShowStickPosition(enabled) {
+        if (this._destroyed || !this.actor)
+            return;
+
+        this._showStickPosition = Boolean(enabled);
+        this._queueRepaint();
     }
 
     /**
@@ -1120,6 +1134,7 @@ export class WheelOverlay {
             keymap: this._keymap,
             wheelBgAlpha: this._wheelBgAlpha,
             uiFontSize: this._uiFontSize,
+            showStickPosition: this._showStickPosition,
         });
     }
 }

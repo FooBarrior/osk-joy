@@ -8,8 +8,13 @@ import {
     ActivationController,
     DEFAULT_REPEAT,
     DEFAULT_THRESHOLDS,
+    DEFAULT_STICK_THRESHOLD_PERCENT,
     DPAD_KEY_MAP,
+    MAX_STICK_THRESHOLD_PERCENT,
+    MIN_STICK_THRESHOLD_PERCENT,
     MODIFIER_BUTTON_MAP,
+    computeScaledThresholds,
+    normalizeStickThresholdPercent,
 } from '../src/core/activation.js';
 import {
     CANONICAL_MODIFIERS,
@@ -2653,7 +2658,9 @@ await runTest('GSchema: compiled schema loads with expected keys, defaults, and 
             'global-button-bindings',
             'input-delivery-mode',
             'show-status-messages',
+            'show-stick-position',
             'show-typed-output',
+            'stick-action-threshold',
             'typed-output-font-size',
             'ui-font-size',
         ]
@@ -2669,6 +2676,13 @@ await runTest('GSchema: compiled schema loads with expected keys, defaults, and 
     assertEqual(schema.get_key('background-transparency').range_check(GLib.Variant.new_int32(101)), false);
 
     assertEqual(schema.get_key('show-typed-output').get_default_value().get_boolean(), true);
+    assertEqual(schema.get_key('show-stick-position').get_default_value().get_boolean(), false);
+    const stickKey = schema.get_key('stick-action-threshold');
+    assertEqual(stickKey.get_default_value().get_int32(), 50);
+    assertEqual(stickKey.range_check(GLib.Variant.new_int32(24)), false);
+    assertEqual(stickKey.range_check(GLib.Variant.new_int32(25)), true);
+    assertEqual(stickKey.range_check(GLib.Variant.new_int32(85)), true);
+    assertEqual(stickKey.range_check(GLib.Variant.new_int32(86)), false);
 
     const statusMessagesKey = schema.get_key('show-status-messages');
     assertEqual(statusMessagesKey.get_value_type().dup_string(), 'b');
@@ -5790,6 +5804,71 @@ await runTest('InputCoordinator: grab open order, replay Global Keys pause, non-
         ], 'non-active disconnect resets held Global Keys in reverse order');
         coordinator.destroy();
     }
+});
+
+await runTest('Stick threshold: normalize and computeScaledThresholds keep ordering', () => {
+    assertEqual(MIN_STICK_THRESHOLD_PERCENT, 25);
+    assertEqual(MAX_STICK_THRESHOLD_PERCENT, 85);
+    assertEqual(DEFAULT_STICK_THRESHOLD_PERCENT, 50);
+    assertEqual(normalizeStickThresholdPercent(NaN), 50);
+    assertEqual(normalizeStickThresholdPercent(undefined), 50);
+    assertEqual(normalizeStickThresholdPercent(10), 25);
+    assertEqual(normalizeStickThresholdPercent(200), 85);
+    assertEqual(normalizeStickThresholdPercent(49.6), 50);
+    assertDeepEqual(computeScaledThresholds(50), { ...DEFAULT_THRESHOLDS });
+    const low = computeScaledThresholds(25);
+    const high = computeScaledThresholds(85);
+    for (const t of [low, high]) {
+        assert(0 < t.leftExit && t.leftExit < t.leftEnter && t.leftEnter < 1, 'left ordering');
+        assert(0 < t.rightRelease && t.rightRelease < t.rightHold && t.rightHold < t.rightEnter && t.rightEnter < 1, 'right ordering');
+    }
+    assertEqual(low.rightEnter, 0.25);
+    assertEqual(high.rightEnter, 0.85);
+});
+
+await runTest('ActivationController: setThresholds changes required deflection', () => {
+    const controller = new ActivationController();
+    assertDeepEqual(controller.getThresholds(), { ...DEFAULT_THRESHOLDS });
+    controller.updateStick('left', 0, -0.4);
+    assertEqual(controller.getState().layer1, null, '0.4 below default leftEnter');
+    controller.setThresholds(computeScaledThresholds(25));
+    assertEqual(controller.getThresholds().leftEnter, 0.225);
+    controller.updateStick('left', 0, -0.4);
+    assert(controller.getState().layer1 !== null, '0.4 above scaled leftEnter');
+});
+
+await runTest('DesktopKeysController: setScrollThreshold clamps and changes scrolling', () => {
+    const timer = createFakeTimer();
+    const controller = new DesktopKeysController({ timer });
+    const scrolls = [];
+    controller.on('scroll', (e) => scrolls.push(e.direction));
+    assertEqual(controller.getScrollThreshold(), 0.5);
+    controller.setScrollThreshold(NaN);
+    assertEqual(controller.getScrollThreshold(), 0.5, 'non-finite ignored');
+    controller.setScrollThreshold(0.1);
+    assertEqual(controller.getScrollThreshold(), 0.25);
+    controller.setScrollThreshold(2);
+    assertEqual(controller.getScrollThreshold(), 0.85);
+    controller.setScrollThreshold(0.3);
+    controller.updateStick('right', 0, 0.35);
+    assertDeepEqual(scrolls, ['down']);
+    controller.reset();
+});
+
+await runTest('InputCoordinator: stickActionThreshold propagates to controllers', () => {
+    const coordinator = new InputCoordinator({ stickActionThreshold: 30 });
+    assertEqual(coordinator.getStickActionThreshold(), 30);
+    assertDeepEqual(coordinator._activation.getThresholds(), computeScaledThresholds(30));
+    assertEqual(coordinator._desktopKeys.getScrollThreshold(), 0.3);
+    coordinator.setStickActionThreshold(80);
+    assertEqual(coordinator.getStickActionThreshold(), 80);
+    assertDeepEqual(coordinator._activation.getThresholds(), computeScaledThresholds(80));
+    assertEqual(coordinator._desktopKeys.getScrollThreshold(), 0.8);
+    coordinator.setStickActionThreshold(NaN);
+    assertEqual(coordinator.getStickActionThreshold(), 50);
+    coordinator.destroy();
+    coordinator.setStickActionThreshold(30);
+    assertEqual(coordinator.getStickActionThreshold(), 50, 'destroyed ignores updates');
 });
 
 print(`\nSummary: ${passed} passed, ${failed} failed`);

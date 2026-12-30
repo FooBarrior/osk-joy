@@ -288,7 +288,8 @@ function paintRightSectors(
  *   flashState: { type: string, layer1?: number, layer2?: number }|null,
  *   keymap: import('../core/keymap.js').Keymap,
  *   wheelBgAlpha?: number,
- *   uiFontSize?: number
+ *   uiFontSize?: number,
+ *   showStickPosition?: boolean
  * }} context Wheel render state and visual parameters.
  */
 export function paintWheel(area, which, context) {
@@ -306,6 +307,7 @@ export function paintWheel(area, which, context) {
         keymap,
         wheelBgAlpha = DEFAULT_WHEEL_ALPHA,
         uiFontSize = 12,
+        showStickPosition = false,
     } = context;
 
     try {
@@ -366,8 +368,10 @@ export function paintWheel(area, which, context) {
             true
         );
 
-        const stick = which === 'left' ? state.leftStick : state.rightStick;
-        drawStickReticle(cr, cx, cy, outerRadius * 0.90, stick);
+        if (showStickPosition) {
+            const stick = which === 'left' ? state.leftStick : state.rightStick;
+            drawStickReticle(cr, cx, cy, outerRadius * 0.90, stick);
+        }
     } finally {
         cr.$dispose();
     }

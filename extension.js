@@ -78,6 +78,7 @@ export default class OskJoyExtension extends Extension {
             desktopKeysEnabled: this._settings.get_boolean('desktop-keys-enabled'),
             disableDesktopKeysOnSteam: this._settings.get_boolean('disable-desktop-keys-on-steam'),
             showTypedOutput: this._settings.get_boolean('show-typed-output'),
+            stickActionThreshold: this._settings.get_int('stick-action-threshold'),
         });
         this._indicator = new OskJoyIndicator({
             onToggle: () => {
@@ -99,6 +100,7 @@ export default class OskJoyExtension extends Extension {
         this._overlay.setUiFontSize(this._settings.get_int('ui-font-size'));
         this._overlay.setTypedOutputFontSize(this._settings.get_int('typed-output-font-size'));
         this._overlay.setShowStatusMessages(this._settings.get_boolean('show-status-messages'));
+        this._overlay.setShowStickPosition(this._settings.get_boolean('show-stick-position'));
         this._applyGlobalButtonBindings();
 
         this._settingsSignalIds.push(
@@ -128,6 +130,14 @@ export default class OskJoyExtension extends Extension {
             this._settings.connect('changed::show-typed-output', () => {
                 if (this._enabled)
                     this._coordinator.setShowTypedOutput(this._settings.get_boolean('show-typed-output'));
+            }),
+            this._settings.connect('changed::stick-action-threshold', () => {
+                if (this._enabled)
+                    this._coordinator.setStickActionThreshold(this._settings.get_int('stick-action-threshold'));
+            }),
+            this._settings.connect('changed::show-stick-position', () => {
+                if (this._enabled)
+                    this._overlay.setShowStickPosition(this._settings.get_boolean('show-stick-position'));
             }),
             this._settings.connect('changed::show-status-messages', () => {
                 if (this._enabled)

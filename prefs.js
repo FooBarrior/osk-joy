@@ -19,6 +19,7 @@ import {
     getGlobalKeysGroupDescriptions,
     normalizeButtonStyle,
 } from './src/core/buttonStyles.js';
+import { MAX_STICK_THRESHOLD_PERCENT, MIN_STICK_THRESHOLD_PERCENT } from './src/core/activation.js';
 import {
     INPUT_DELIVERY_MODES,
     INPUT_DELIVERY_MODE_META,
@@ -776,8 +777,8 @@ export default class OskJoyPreferences extends ExtensionPreferences {
 
     _buildInputDeliveryGroup(window, settings) {
         const inputDeliveryGroup = new Adw.PreferencesGroup({
-            title: 'Input Delivery',
-            description: 'Control whether typed text is sent live or buffered inside a modal grab and replayed on close',
+            title: 'Input',
+            description: 'Control how typed text is delivered (live or buffered in a modal grab and replayed on close) and how far sticks must deflect to act',
         });
 
         inputDeliveryGroup.add(createEnumComboRow(window, settings, {
@@ -787,6 +788,17 @@ export default class OskJoyPreferences extends ExtensionPreferences {
             getLabel: (id) => INPUT_DELIVERY_MODE_META[id].label,
             getSubtitle: (id) => INPUT_DELIVERY_MODE_META[id].description,
             normalize: normalizeInputDeliveryMode,
+        }));
+
+        inputDeliveryGroup.add(createScaleRow(settings, {
+            key: 'stick-action-threshold',
+            title: 'Stick action threshold',
+            subtitle: 'How far analog sticks must deflect to select wheel sectors, activate keys, and scroll',
+            lower: MIN_STICK_THRESHOLD_PERCENT,
+            upper: MAX_STICK_THRESHOLD_PERCENT,
+            step: 1,
+            page: 5,
+            formatValue: (v) => `${Math.round(v)}%`,
         }));
 
         return inputDeliveryGroup;
@@ -853,6 +865,13 @@ export default class OskJoyPreferences extends ExtensionPreferences {
         });
         settings.bind('show-status-messages', showStatusRow, 'active', Gio.SettingsBindFlags.DEFAULT);
         displayGroup.add(showStatusRow);
+
+        const showStickRow = new Adw.SwitchRow({
+            title: 'Show joystick position',
+            subtitle: 'Draw a dot on each wheel showing where the analog stick is pointing',
+        });
+        settings.bind('show-stick-position', showStickRow, 'active', Gio.SettingsBindFlags.DEFAULT);
+        displayGroup.add(showStickRow);
 
         return displayGroup;
     }

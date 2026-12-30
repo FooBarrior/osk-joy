@@ -10,6 +10,40 @@ export const DEFAULT_THRESHOLDS = Object.freeze({
     rightRelease: 0.22,
 });
 
+/** Minimum user-facing stick action threshold percent. */
+export const MIN_STICK_THRESHOLD_PERCENT = 25;
+/** Maximum user-facing stick action threshold percent. */
+export const MAX_STICK_THRESHOLD_PERCENT = 85;
+/** Percent at which thresholds equal DEFAULT_THRESHOLDS. */
+export const DEFAULT_STICK_THRESHOLD_PERCENT = 50;
+
+/**
+ * Rounds and clamps a stick threshold percent; non-finite values fall back to the default.
+ *
+ * @param {number} percent Requested percent.
+ * @returns {number} Integer percent within the allowed range.
+ */
+export function normalizeStickThresholdPercent(percent) {
+    const value = Number(percent);
+    if (!Number.isFinite(value))
+        return DEFAULT_STICK_THRESHOLD_PERCENT;
+    return Math.min(MAX_STICK_THRESHOLD_PERCENT, Math.max(MIN_STICK_THRESHOLD_PERCENT, Math.round(value)));
+}
+
+/**
+ * Scales every DEFAULT_THRESHOLDS field proportionally by percent / 50.
+ *
+ * @param {number} percent Requested percent.
+ * @returns {typeof DEFAULT_THRESHOLDS} Scaled thresholds rounded to 4 decimals.
+ */
+export function computeScaledThresholds(percent) {
+    const factor = normalizeStickThresholdPercent(percent) / DEFAULT_STICK_THRESHOLD_PERCENT;
+    const scaled = {};
+    for (const [name, value] of Object.entries(DEFAULT_THRESHOLDS))
+        scaled[name] = Math.round(value * factor * 10000) / 10000;
+    return scaled;
+}
+
 /** @type {Readonly<Record<'l2'|'r2'|'l1'|'r1', 'shift'|'control'|'alt'|'super'>>} */
 export const MODIFIER_BUTTON_MAP = Object.freeze({
     l2: 'shift',
@@ -74,6 +108,22 @@ export class ActivationController extends EventEmitter {
         this._dpadTimerId = null;
         this._dpadSessionId = 0;
         this._resetState();
+    }
+
+    /**
+     * Replaces activation thresholds (missing fields keep their defaults).
+     *
+     * @param {Partial<typeof DEFAULT_THRESHOLDS>} thresholds New thresholds.
+     */
+    setThresholds(thresholds) {
+        this._thresholds = { ...DEFAULT_THRESHOLDS, ...(thresholds ?? {}) };
+    }
+
+    /**
+     * @returns {typeof DEFAULT_THRESHOLDS} Copy of the active thresholds.
+     */
+    getThresholds() {
+        return { ...this._thresholds };
     }
 
     /**

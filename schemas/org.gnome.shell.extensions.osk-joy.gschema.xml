@@ -63,5 +63,16 @@
       <summary>Input delivery mode</summary>
       <description>How keyboard overlay input is delivered: 'live' sends every keystroke immediately, 'grab-and-replay' takes modal focus and replays buffered text on close, and 'auto-steam' types live normally and switches to grab-and-replay while Steam is running.</description>
     </key>
+    <key name="show-stick-position" type="b">
+      <default>false</default>
+      <summary>Show joystick position</summary>
+      <description>Draw a dot on each wheel showing the current analog stick position.</description>
+    </key>
+    <key name="stick-action-threshold" type="i">
+      <range min="25" max="85"/>
+      <default>50</default>
+      <summary>Stick action threshold</summary>
+      <description>Percent (25-85) of full stick deflection that scales every analog stick activation threshold; 50 uses the built-in defaults.</description>
+    </key>
   </schema>
 </schemalist>

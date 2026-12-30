@@ -3,7 +3,7 @@
  */
 
 import { DEFAULT_GLOBAL_ACCELS, buildDesktopButtonMap } from './accelerators.js';
-import { DPAD_KEY_MAP } from './activation.js';
+import { DPAD_KEY_MAP, MAX_STICK_THRESHOLD_PERCENT, MIN_STICK_THRESHOLD_PERCENT } from './activation.js';
 import { EventEmitter } from './eventEmitter.js';
 
 /** @type {Readonly<Record<string, readonly string[]>>} */
@@ -107,6 +107,27 @@ export class DesktopKeysController extends EventEmitter {
         this._scrollDirection = null;
         this._scrollTimerId = null;
         this._scrollSessionId = 0;
+    }
+
+    /**
+     * Sets the right-stick scroll threshold, clamped to the supported range.
+     *
+     * @param {number} threshold Deflection fraction.
+     */
+    setScrollThreshold(threshold) {
+        if (!Number.isFinite(threshold))
+            return;
+        this._scrollThreshold = Math.min(
+            MAX_STICK_THRESHOLD_PERCENT / 100,
+            Math.max(MIN_STICK_THRESHOLD_PERCENT / 100, threshold)
+        );
+    }
+
+    /**
+     * @returns {number} Active scroll threshold.
+     */
+    getScrollThreshold() {
+        return this._scrollThreshold;
     }
 
     /**
