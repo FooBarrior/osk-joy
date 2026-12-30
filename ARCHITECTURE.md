@@ -23,107 +23,76 @@
 ## 2. Layered System Architecture
 
 ```mermaid
-flowchart TD
-    subgraph Entrypoints["Entrypoints, Packaging & Configuration"]
-        EXT["extension.js (OskJoyExtension)"]
-        PREFS["prefs.js (OskJoyPreferences - GTK4 / Adw)"]
-        SCHEMA["schemas/org.gnome.shell.extensions.osk-joy.gschema.xml (10 keys)"]
-        GDM["scripts/install-gdm.sh (GDM System Installer)"]
+flowchart TB
+    MANETTE["backends/ManetteBackend\nOptional Fallback (outside src/)"]
+
+    subgraph Input["Input (src/input/)"]
+        JOY["JoydevBackend\n/dev/input/js* + joydevSysfs"]
+        STEAM["SteamMonitor\n~/.steam/steam.pid"]
     end
 
-    subgraph InputLayer["src/input/ (GLib / Gio / Linux Input)"]
-        GB["GamepadBackend (Abstract Interface)"]
-        JS["joydevSysfs.js (Sysfs, Modalias, Maps & Frame Decoder)"]
-        JB["JoydevBackend (Active: /dev/input/js* + Hotplug)"]
-        SM["SteamMonitor (~/.steam/steam.pid + Active-Only /proc Poll)"]
+    subgraph Config["Entrypoints & Configuration"]
+        PREFS["prefs.js\nGTK4 / Adw"]
+        SCHEMA["GSettings Schema\n10 keys"]
+        EXT["extension.js\nComposition Root"]
+        PREFS <--> SCHEMA
+        SCHEMA <--> EXT
     end
 
-    subgraph OptionalBackends["backends/ (Outside src/ - Excluded from make pack)"]
-        MB["manetteBackend.js (Preserved Fallback: gi://Manette 0.2)"]
+    subgraph Core["Pure Core (src/core/ — Zero gi://)"]
+        IC["InputCoordinator\nRouting & Pause Arbitration"]
+        DK["DesktopKeys + Hotkey\nGlobal Shortcuts & Scroll"]
+        ACT["Activation + Keymap\nSticks, Modifiers & 6x6 Wheels"]
+        SESS["Live / Grab Sessions\nTyped & Composition Buffers"]
+        IC --> DK
+        IC --> ACT
+        ACT -->|"OSK actions"| SESS
     end
 
-    subgraph CoreLayer["src/core/ (100% Pure JS - Zero gi:// Imports)"]
-        EE["EventEmitter"]
-        GEO["geometry.js (Unit Circle & 6-Sector Arcs)"]
-        KM["Keymap (Stateless Modifier Lookups, 6x6 Wheels, Face Bindings)"]
-        BS["buttonStyles.js (PlayStation / Xbox Presets)"]
-        ACC["accelerators.js (GTK Accel Parser & Formatter)"]
-        ACT["ActivationController (Hysteresis, Mod Dedup & D-Pad Repeat)"]
-        DK["desktopKeys.js (GlobalHotkeyTracker & DesktopKeysController)"]
-        TB["TypedOutputBuffer (Live Preview Buffer)"]
-        CB["compositionBuffer.js (CompositionBuffer & formatCompositionWindow)"]
-        DS["deliverySessions.js (LiveDeliverySession & GrabCompositionSession)"]
-        IC["InputCoordinator (Routing, Session Orchestration & Pause Arbitration)"]
+    subgraph Output["Output (src/output/)"]
+        EMIT["Keyboard & Pointer Emitters\nClutter Virtual Devices"]
+        REPLAY["KeystrokeReplayer\nFocus-Wait & Paced Replay"]
+        REPLAY -->|"paced keys"| EMIT
     end
 
-    subgraph OutputLayer["src/output/ (Clutter Virtual Devices & Replay)"]
-        KE["ClutterKeyboardEmitter (KeyboardEmitter)"]
-        PE["ClutterPointerEmitter (PointerEmitter)"]
-        KR["KeystrokeReplayer (Focus-Wait, Settle & Paced Replay)"]
+    subgraph UI["Shell UI (src/ui/)"]
+        GRAB["FocusGrabController\nModal Grab & Key Swallow"]
+        OVERLAY["WheelOverlay + WheelRenderer\nTwo-Wheel Cairo HUD"]
+        IND["OskJoyIndicator\nTop-Bar Panel Menu"]
+        GRAB -. "grab target" .-> OVERLAY
     end
 
-    subgraph UILayer["src/ui/ (GNOME Shell / St / Cairo / Mutter)"]
-        WR["wheelRenderer.js (Pure Cairo Wheel & Stick Reticle Renderer)"]
-        WO["WheelOverlay (Two-Wheel HUD, Status Header & Preview)"]
-        IND["OskJoyIndicator (PanelMenu.Button)"]
-        FG["FocusGrabController (Modal Grab & Capture Key Swallower)"]
-    end
+    MANETTE -. "optional swap" .-> JOY
+    JOY -->|"gamepad events"| IC
+    STEAM -->|"Steam state"| IC
+    EXT -. "wires & syncs" .-> IC
 
-    EXT --> JB
-    EXT --> SM
-    EXT --> IC
-    EXT --> KM
-    EXT --> KE
-    EXT --> PE
-    EXT --> KR
-    EXT --> WO
-    EXT --> IND
-    EXT --> FG
-    EXT <--> SCHEMA
-    PREFS <--> SCHEMA
-    PREFS --> ACC
-    PREFS --> BS
-    PREFS --> CB
-    GDM --> SCHEMA
+    DK -->|"shortcuts & scroll"| EMIT
+    SESS -->|"live keys"| EMIT
+    SESS -->|"preview & flash"| OVERLAY
+    IC -->|"modal grab"| GRAB
+    IC <-->|"toggle"| IND
+    GRAB -->|"replay payload"| REPLAY
 
-    JB -.extends.-> GB
-    JB --> JS
-    MB -.extends.-> GB
-    GB -.extends.-> EE
-    SM -.extends.-> EE
+    classDef optional fill:#f8fafc,stroke:#64748b,stroke-width:1.5px,stroke-dasharray:5 5,color:#334155
+    classDef input fill:#e0f2fe,stroke:#0284c7,stroke-width:1.5px,color:#0c4a6e
+    classDef config fill:#f3f4f6,stroke:#6b7280,stroke-width:1.5px,color:#1f2328
+    classDef core fill:#ede9fe,stroke:#7c3aed,stroke-width:1.5px,color:#3b0764
+    classDef output fill:#ffedd5,stroke:#ea580c,stroke-width:1.5px,color:#7c2d12
+    classDef ui fill:#dcfce7,stroke:#16a34a,stroke-width:1.5px,color:#14532d
 
-    IC --> ACT
-    IC --> DK
-    IC --> KM
-    IC --> TB
-    IC --> DS
-    IC -.controls.-> WO
-    IC -.controls.-> FG
-    IC -.emits via.-> KE
-    IC -.scrolls via.-> PE
+    class MANETTE optional
+    class JOY,STEAM input
+    class PREFS,SCHEMA,EXT config
+    class IC,DK,ACT,SESS core
+    class EMIT,REPLAY output
+    class GRAB,OVERLAY,IND ui
 
-    DS --> KM
-    DS --> TB
-    DS --> CB
-    DS -.emits via.-> KE
-    DS -.flashes.-> WO
-
-    FG --> KR
-    FG -.grab target.-> WO
-    KR -.replays via.-> KE
-
-    ACT --> GEO
-    KM --> BS
-    ACC --> BS
-    DK --> ACC
-    DK --> ACT
-    WO --> WR
-    WO --> KM
-    WO --> BS
-    WO --> ACT
-    WO --> CB
-    WR --> GEO
-    WR --> KM
+    style Input fill:#f0f9ff,stroke:#0284c7,stroke-width:1.5px
+    style Config fill:#f9fafb,stroke:#6b7280,stroke-width:1.5px
+    style Core fill:#f5f3ff,stroke:#7c3aed,stroke-width:1.5px
+    style Output fill:#fff7ed,stroke:#ea580c,stroke-width:1.5px
+    style UI fill:#f0fdf4,stroke:#16a34a,stroke-width:1.5px
 ```
 
 ---

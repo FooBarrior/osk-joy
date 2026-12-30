@@ -60,31 +60,36 @@ Grab & Replay is cleanly separated into two single-responsibility modules wired 
 sequenceDiagram
     participant IC as InputCoordinator
     participant FG as FocusGrabController
-    participant SH as GNOME Shell 51 / Mutter
+    participant SH as GNOME Shell / Mutter
     participant KR as KeystrokeReplayer
     participant KE as ClutterKeyboardEmitter
 
-    IC->>FG: acquire()
-    FG->>KR: getTargetWindow() [preserve XWayland pendingTarget]
-    FG->>KR: cancel()
-    FG->>SH: Capture (focus_window ?? pendingTarget) + connect 'unmanaged'
-    FG->>SH: overlay.setModalGrabTarget(true)
-    FG->>SH: Add Clutter.KeyController (CAPTURE: 'osk-joy-key-swallow')
-    FG->>SH: Main.pushModal(actor, { actionMode: Shell.ActionMode.NONE })
-    FG->>SH: global.display.unset_input_focus(time)
-    Note over IC,SH: Game loses XDG activation -> pauses /dev/hidraw* input
-    Note over IC,FG: User edits locally in GrabCompositionSession (zero virtual keys emitted)
-    IC->>FG: releaseAndReplay({ text, trailingReturn })
-    FG->>SH: Main.popModal(grab) [BEFORE overlay.hide()]
-    FG->>SH: Remove KeyController; overlay.setModalGrabTarget(false)
-    FG->>SH: prevWindow.focus(time)
-    FG->>KR: scheduleAfterFocus(display, prevWindow, payload)
-    Note over IC,KR: DesktopKeysController stays paused while isReplaying() is true
-    KR->>SH: Wait notify::focus-window (max 150ms) + settleDelayMs (45ms)
-    loop Every 4ms (charIntervalMs) while canDeliver(targetWindow)
-        KR->>KE: emitChar(ch) / emitNamedKey('Return')
+    rect rgb(245, 243, 255)
+        Note over IC,KR: 1. Acquire Modal Grab
+        IC->>FG: acquire()
+        FG->>KR: getTargetWindow() & cancel()
+        FG->>SH: Track focus_window ?? pendingTarget ('unmanaged')
+        FG->>SH: setModalGrabTarget(true) + CAPTURE KeyController
+        FG->>SH: Main.pushModal(ActionMode.NONE) + unset_input_focus()
     end
-    KR->>IC: onFinished() -> syncDesktopKeysPause()
+
+    Note over IC,SH: Game loses XDG focus -> pauses /dev/hidraw* input
+    Note over IC,FG: User edits locally in GrabCompositionSession (zero keys emitted)
+
+    rect rgb(255, 247, 237)
+        Note over IC,KE: 2. Release Grab & Paced Replay
+        IC->>FG: releaseAndReplay({ text, trailingReturn })
+        FG->>SH: Main.popModal() [before overlay.hide()]
+        FG->>SH: Remove KeyController + setModalGrabTarget(false)
+        FG->>SH: prevWindow.focus(time)
+        FG->>KR: scheduleAfterFocus(display, prevWindow, payload)
+        Note over IC,KR: Global Keys remain paused while isReplaying()
+        KR->>SH: Wait notify::focus-window (<= 150ms) + 45ms settle
+        loop Every 4ms while canDeliver(targetWindow)
+            KR->>KE: emitChar(ch) / emitNamedKey('Return')
+        end
+        KR-->>IC: onFinished() -> syncDesktopKeysPause()
+    end
 ```
 
 ### 3.2 `FocusGrabController` Responsibilities (`src/ui/focusGrabController.js`)

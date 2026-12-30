@@ -180,16 +180,28 @@ OSK input handling is cleanly separated into two pure-JS strategy classes implem
 
 ```mermaid
 flowchart TD
-    BTN["Gamepad Button / Stick Event"] --> ACTDEV["_activateDevice(deviceId)"]
-    ACTDEV --> HOTKEY{"GlobalHotkeyTracker (Guide+A?)"}
-    HOTKEY -- "toggleOverlay" --> TOGGLE["toggleOverlay({ commit: true })"]
-    HOTKEY -- "consumed" --> STOP["Stop"]
-    HOTKEY -- "not consumed" --> VIS{"Overlay Visible?"}
-    VIS -- "No" --> DK["DesktopKeysController (Global Keys)"]
-    VIS -- "Yes" --> ACT["ActivationController (OSK)"]
+    BTN["Gamepad Input Event\nButton / Stick"] --> ACTDEV["_activateDevice(deviceId)"]
+    ACTDEV --> HOTKEY{"GlobalHotkeyTracker\nGuide + A?"}
+    HOTKEY -->|"toggleOverlay"| TOGGLE["toggleOverlay\n(commit: true)"]
+    HOTKEY -->|"consumed"| STOP["Stop"]
+    HOTKEY -->|"not consumed"| VIS{"Overlay Visible?"}
+    VIS -->|"No"| DK["DesktopKeysController\nGlobal Keys & Scroll"]
+    VIS -->|"Yes"| ACT["ActivationController\nTwo-Wheel OSK"]
     ACT --> SESS{"_activeSession"}
-    SESS -- "LiveDeliverySession" --> LIVE["ClutterKeyboardEmitter + TypedOutputBuffer"]
-    SESS -- "GrabCompositionSession" --> GRAB["CompositionBuffer + WheelOverlay Preview"]
+    SESS -->|"LiveDeliverySession"| LIVE["ClutterKeyboardEmitter\n+ TypedOutputBuffer"]
+    SESS -->|"GrabCompositionSession"| GRAB["CompositionBuffer\n+ WheelOverlay Preview"]
+
+    classDef input fill:#e0f2fe,stroke:#0284c7,stroke-width:1.5px,color:#0c4a6e
+    classDef core fill:#ede9fe,stroke:#7c3aed,stroke-width:1.5px,color:#3b0764
+    classDef output fill:#ffedd5,stroke:#ea580c,stroke-width:1.5px,color:#7c2d12
+    classDef ui fill:#dcfce7,stroke:#16a34a,stroke-width:1.5px,color:#14532d
+    classDef muted fill:#f3f4f6,stroke:#6b7280,stroke-width:1.5px,color:#1f2328
+
+    class BTN input
+    class ACTDEV,HOTKEY,TOGGLE,VIS,DK,ACT,SESS core
+    class LIVE output
+    class GRAB ui
+    class STOP muted
 ```
 
 ### 2.2 Global Keys Pause Arbitration
